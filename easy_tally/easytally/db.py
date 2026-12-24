@@ -27,7 +27,21 @@ CREATE TABLE IF NOT EXISTS ledgers (
     state TEXT NOT NULL DEFAULT '',            -- 2-digit GST state code
     credit_days INTEGER NOT NULL DEFAULT 0,    -- default payment terms for invoices to/from this party
     pan TEXT NOT NULL DEFAULT '',
-    tax_section_id INTEGER                     -- the TDS / TCS section suggested on this party's invoices
+    tax_section_id INTEGER,                    -- the TDS / TCS section suggested on this party's invoices
+    address TEXT NOT NULL DEFAULT '',          -- needed for e-invoice / e-way bill JSON
+    city TEXT NOT NULL DEFAULT '',
+    pincode TEXT NOT NULL DEFAULT ''
+);
+
+-- What the e-invoice and e-way bill portals returned for a document (entered by hand: this program works offline).
+CREATE TABLE IF NOT EXISTS einvoice_log (
+    voucher_id INTEGER PRIMARY KEY REFERENCES invoices(voucher_id) ON DELETE CASCADE,
+    irn TEXT NOT NULL DEFAULT '',
+    ack_no TEXT NOT NULL DEFAULT '',
+    ack_date TEXT NOT NULL DEFAULT '',
+    ewb_no TEXT NOT NULL DEFAULT '',
+    ewb_date TEXT NOT NULL DEFAULT '',
+    ewb_valid TEXT NOT NULL DEFAULT ''
 );
 
 -- TDS (purchases) and TCS (sales): editable sections and what each invoice deducted or collected.
@@ -200,7 +214,11 @@ CREATE TABLE IF NOT EXISTS invoices (
     vehicle_no TEXT NOT NULL DEFAULT '',
     transporter TEXT NOT NULL DEFAULT '',
     lr_no TEXT NOT NULL DEFAULT '',
-    order_id INTEGER REFERENCES orders(id)     -- the Sales / Purchase Order this invoice was raised from
+    order_id INTEGER REFERENCES orders(id),    -- the Sales / Purchase Order this invoice was raised from
+    trans_id TEXT NOT NULL DEFAULT '',         -- transporter GSTIN / ID (e-way bill)
+    trans_mode TEXT NOT NULL DEFAULT '1',      -- 1 road, 2 rail, 3 air, 4 ship
+    distance INTEGER NOT NULL DEFAULT 0,       -- km; 0 = let the portal work it out
+    veh_type TEXT NOT NULL DEFAULT 'R'         -- R regular, O over-dimensional cargo
 );
 
 CREATE TABLE IF NOT EXISTS invoice_lines (
@@ -380,7 +398,7 @@ def connect(path) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def migrate(conn: sqlite3.Connection):
@@ -428,6 +446,11 @@ def migrate(conn: sqlite3.Connection):
     if version < 4:
         # v4: bank reconciliation. Everything entered before this existed is left unreconciled.
         _add_columns(conn, "entries", {"bank_date": "TEXT"})
+    if version < 9:
+        _add_columns(conn, "ledgers", {"address": "TEXT NOT NULL DEFAULT ''", "city": "TEXT NOT NULL DEFAULT ''",
+                                       "pincode": "TEXT NOT NULL DEFAULT ''"})
+        _add_columns(conn, "invoices", {"trans_id": "TEXT NOT NULL DEFAULT ''", "trans_mode": "TEXT NOT NULL DEFAULT '1'",
+                                        "distance": "INTEGER NOT NULL DEFAULT 0", "veh_type": "TEXT NOT NULL DEFAULT 'R'"})
     if version < 7:
         _add_columns(conn, "ledgers", {"pan": "TEXT NOT NULL DEFAULT ''", "tax_section_id": "INTEGER"})
     if version < 6:

@@ -78,7 +78,7 @@ const fyStart=()=>{const d=new Date();const y=d.getMonth()>=3?d.getFullYear():d.
 let META={}, TAB="masters", ME=null;
 const ROLE={admin:["read","write","delete","admin"],accountant:["read","write","delete"],viewer:["read"]};
 const can=p=>!!ME&&ROLE[ME.role].includes(p);
-const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["orders","Orders"],["gstr2b","GSTR-2B"],["inventory","Inventory"],["reports","Reports & GST"],["admin","Admin"]];
+const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["orders","Orders"],["gstr2b","GSTR-2B"],["einv","E-Invoice / E-Way"],["inventory","Inventory"],["reports","Reports & GST"],["admin","Admin"]];
 
 async function api(path,body,raw){
   const o={headers:{"X-EasyTally":"1"}};
@@ -147,7 +147,7 @@ const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value
 const switchCompany=guard(async()=>{await api("/api/company/close",{});resetState();await start()});
 const quit=async()=>{if(!confirm("Quit EasyTally? Your data is saved."))return;try{await api("/api/shutdown",{})}catch{}document.body.innerHTML='<p style="padding:40px">EasyTally has stopped. You can close this tab. Start it again from the Start menu.</p>'};
 function go(t){TAB=t;start()}
-const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,orders,gstr2b,inventory,reports,admin}[TAB])()});
+const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,orders,gstr2b,einv,inventory,reports,admin}[TAB])()});
 
 const KIND_LABEL={"Sales":"Tax Invoice (GST Sale)","Purchase":"Purchase","Credit Note":"Credit Note","Debit Note":"Debit Note"};
 // GST % choices: the current slabs, plus the item's own older rate if it still carries one (shown as "(old)").
@@ -181,7 +181,9 @@ async function masters(){
    <div><label>GSTIN</label><input id="lt"></div><div><label>State (GST)</label><select id="lst">${stateOpts("")}</select></div>
    <div><label>Credit days <span class="muted">(parties)</span></label><input id="lcd" value="0" inputmode="numeric" title="Default payment terms: invoices get a due date this many days after the invoice date"></div>
    <div><label>PAN <span class="muted">(needed for TDS / TCS)</span></label><input id="lpan" maxlength="10" placeholder="ABCDE1234F" style="text-transform:uppercase"></div>
-   <div><label>Usual TDS / TCS section</label><select id="lts">${tsOpts("")}</select></div></div>
+   <div><label>Usual TDS / TCS section</label><select id="lts">${tsOpts("")}</select></div>
+   <div style="grid-column:span 2"><label>Address <span class="muted">(for e-invoice / e-way bill)</span></label><input id="lad"></div>
+   <div><label>City</label><input id="lci"></div><div><label>PIN code</label><input id="lpc" maxlength="6" inputmode="numeric"></div></div>
    <div class="row"><button class="b p" id="lbtn" onclick="addLedger()">Add ledger</button><button class="b" id="lcancel" style="display:none" onclick="masters()">Cancel edit</button></div><br>`:""}
    ${table(["Name","Group","Opening","GSTIN","PAN","Credit days",""],L.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.group)}</td><td class="n">${esc(l.opening)}</td><td>${esc(l.gstin)}</td><td>${esc(l.pan)}</td><td class="n">${l.credit_days||""}</td><td>${W?`<button class="b" onclick="editLedger(${l.id})">Edit</button> `:""}${delBtn("delLedger",l.id)}</td></tr>`),[2,5])}</div>
   <div class="card"><h3>Stock items and services</h3>
@@ -197,11 +199,12 @@ async function masters(){
 function editLedger(id){
   const l=LDATA.find(x=>x.id===id);if(!l)return;LEDIT=id;
   $("#ln").value=l.name;$("#lt").value=l.gstin;$("#lst").value=l.state;$("#lcd").value=l.credit_days||0;$("#lpan").value=l.pan||"";$("#lts").value=String(l.tax_section_id||"");
+  $("#lad").value=l.address||"";$("#lci").value=l.city||"";$("#lpc").value=l.pincode||"";
   $("#lg").value=l.group;["lg","lo","ls"].forEach(k=>$("#"+k).disabled=true);
   $("#lbtn").textContent="Update ledger";$("#lbtn").onclick=saveLedger;$("#lcancel").style.display="";window.scrollTo(0,0);
 }
-const saveLedger=guard(async()=>{await api("/api/ledgers/update",{id:LEDIT,name:$("#ln").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value,pan:$("#lpan").value,tax_section_id:$("#lts").value});LEDIT=null;toast("Ledger updated");masters()});
-const addLedger=guard(async()=>{await api("/api/ledgers",{name:$("#ln").value,group:$("#lg").value,opening:$("#lo").value,side:$("#ls").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value,pan:$("#lpan").value,tax_section_id:$("#lts").value});toast("Ledger added");masters()});
+const saveLedger=guard(async()=>{await api("/api/ledgers/update",{id:LEDIT,name:$("#ln").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value,pan:$("#lpan").value,tax_section_id:$("#lts").value,address:$("#lad").value,city:$("#lci").value,pincode:$("#lpc").value});LEDIT=null;toast("Ledger updated");masters()});
+const addLedger=guard(async()=>{await api("/api/ledgers",{name:$("#ln").value,group:$("#lg").value,opening:$("#lo").value,side:$("#ls").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value,pan:$("#lpan").value,tax_section_id:$("#lts").value,address:$("#lad").value,city:$("#lci").value,pincode:$("#lpc").value});toast("Ledger added");masters()});
 const delLedger=guard(async id=>{await api("/api/ledgers/delete",{id});masters()});
 const addItem=guard(async()=>{await api("/api/items",{name:$("#in").value,unit:$("#iu").value,hsn:$("#ih").value,gst_rate:$("#ir").value,opening_qty:$("#iq").value,opening_value:$("#iv").value,is_service:$("#isv").checked,reorder_level:$("#irl").value});toast("Item added");masters()});
 const setItemRate=guard(async(id,r)=>{await api("/api/items/update",{id,gst_rate:r});toast(`GST rate set to ${r}% for new invoices (saved invoices keep theirs)`);masters()});
@@ -302,7 +305,7 @@ const vDel=guard(async id=>{if(confirm("Delete this voucher?")){await api("/api/
 
 /* ---------- invoices, credit & debit notes ---------- */
 let IL=[], ITEMS=[], PARTIES=[], IEDIT=null, GODS=[];
-const IDEF={ship_to:"",vehicle_no:"",transporter:"",lr_no:""};
+const IDEF={ship_to:"",vehicle_no:"",transporter:"",lr_no:"",trans_id:"",trans_mode:"1",distance:"",veh_type:"R"};
 async function invoices(){
   const [R,L,I,G,TS1]=await Promise.all([api("/api/invoices"),api("/api/ledgers"),api("/api/items"),api("/api/godowns"),api("/api/taxsections")]);
   GODS=G;TS=TS1;ITEMS=I;PARTIES=L.filter(l=>l.group==="Sundry Debtors"||l.group==="Sundry Creditors");
@@ -330,7 +333,11 @@ async function invoices(){
     <div><label>Place of supply</label><select id="ipos" onchange="iPrev()"><option value="">Same as the party's state</option>${META.states.map(x=>`<option value="${x.code}">${x.code} - ${esc(x.name)}</option>`).join("")}</select></div>
     <div><label>Round off to whole rupee</label><select id="iro" onchange="iPrev()"><option value="">Company setting</option><option value="1">Yes</option><option value="0">No</option></select></div>
     <div style="grid-column:span 2"><label>Ship to (if different)</label><input id="ist"></div>
-    <div><label>Transporter</label><input id="itr"></div><div><label>Vehicle no.</label><input id="ivn"></div><div><label>LR / GR no.</label><input id="ilr"></div></div></details>
+    <div><label>Transporter</label><input id="itr"></div><div><label>Vehicle no.</label><input id="ivn"></div><div><label>LR / GR no.</label><input id="ilr"></div>
+    <div><label>Transporter GSTIN / ID <span class="muted">(e-way)</span></label><input id="itid" maxlength="15" style="text-transform:uppercase"></div>
+    <div><label>Mode</label><select id="itm"><option value="1">Road</option><option value="2">Rail</option><option value="3">Air</option><option value="4">Ship</option></select></div>
+    <div><label>Distance, km <span class="muted">(0 = portal works it out)</span></label><input id="idist" inputmode="numeric"></div>
+    <div><label>Vehicle type</label><select id="ivt"><option value="R">Regular</option><option value="O">Over-dimensional cargo</option></select></div></div></details>
    <div class="row"><button class="b p" onclick="iSave()">${IEDIT?"Update":"Save"}</button><button class="b" onclick="IEDIT=null;IL=[];invoices()">${IEDIT?"Cancel edit":"Clear"}</button><span id="itot" class="tot"></span></div></div>`:""}
   <div class="card"><h3>Recent documents</h3>${table(["Date","Type","No.","Ref","Party","Taxable","CGST","SGST","IGST","Total","Due",""],R.map(r=>`<tr><td>${r.date}</td><td>${KIND_LABEL[r.kind]||r.kind}</td><td>${r.number}</td><td>${esc(r.ref)}</td><td>${esc(r.party)}</td><td class="n">${r.taxable}</td><td class="n">${r.cgst}</td><td class="n">${r.sgst}</td><td class="n">${r.igst}</td><td class="n">${r.total}</td><td>${r.due_date}</td><td><button class="b" onclick="invPreview(${r.id})">Preview / Print</button> ${W?`<button class="b" onclick="iEdit(${r.id})">Edit</button>`:""} ${delBtn("iDel",r.id)}</td></tr>`),[5,6,7,8,9])}</div>`;
   if(W){iTax(!IEDIT);iPrev()}
@@ -366,7 +373,7 @@ function iAdd(){
 function iOpts(){
   const ro=$("#iro").value;
   return {pos:$("#ipos").value,credit_days:$("#icd").value,round_off:ro===""?null:ro==="1",
-          ship_to:$("#ist").value,transporter:$("#itr").value,vehicle_no:$("#ivn").value,lr_no:$("#ilr").value,
+          ship_to:$("#ist").value,transporter:$("#itr").value,vehicle_no:$("#ivn").value,lr_no:$("#ilr").value,trans_id:$("#itid").value,trans_mode:$("#itm").value,distance:Number($("#idist").value||0),veh_type:$("#ivt").value,
           tax_section:$("#its")?$("#its").value:""};
 }
 const discText=l=>!l.disc_pct&&!l.disc_amt?"":(l.disc_pct?`${l.disc_pct}%`:"₹"+l.disc_amt);
@@ -389,8 +396,8 @@ const iEdit=guard(async id=>{
   $("#ik").value=inv.kind;$("#id").value=v.date;$("#ip").value=String(inv.party_id);$("#ir").value=v.ref;
   iTax(false);$("#its").value=inv.tds?String(inv.tds.section_id):"";
   $("#icd").value=inv.credit_days||"";$("#ipos").value=inv.pos||"";$("#iro").value=inv.round_off?"1":"";
-  $("#ist").value=inv.ship_to;$("#itr").value=inv.transporter;$("#ivn").value=inv.vehicle_no;$("#ilr").value=inv.lr_no;
-  if(inv.ship_to||inv.transporter||inv.vehicle_no||inv.lr_no||inv.pos)$("#iopt").open=true;
+  $("#ist").value=inv.ship_to;$("#itr").value=inv.transporter;$("#ivn").value=inv.vehicle_no;$("#ilr").value=inv.lr_no;$("#itid").value=inv.trans_id||"";$("#itm").value=inv.trans_mode||"1";$("#idist").value=inv.distance||"";$("#ivt").value=inv.veh_type||"R";
+  if(inv.ship_to||inv.transporter||inv.vehicle_no||inv.lr_no||inv.trans_id||inv.pos)$("#iopt").open=true;
   iParty();window.scrollTo(0,0);
 });
 const iSave=guard(async()=>{
@@ -716,6 +723,50 @@ const rcMark=guard(async cleared=>{
 const rcAuto=guard(async()=>{const r=await api("/api/recon/auto",{ledger_id:RC.ledger});toast(r.matched?`${r.matched} entr${r.matched===1?"y":"ies"} matched with the statement`:"Nothing new matched (import the statement on the Bank Statements tab first)");recon()});
 const rcBrs=()=>{RHIST=[];RQ={...RQ,name:"Bank Reconciliation",ledger:RC.ledger,end:RC.end};TAB="reports";start()};
 
+/* ---------- e-invoice / e-way bill ---------- */
+let EV={start:"",end:"",sel:new Set(),open:null};
+const einv=guard(async()=>{
+  if(!EV.start){{const t=new Date(),y=t.getMonth()>=3?t.getFullYear():t.getFullYear()-1;EV.start=y+"-04-01"}EV.end=today()}
+  const R=(await api(`/api/einvoice?start=${EV.start}&end=${EV.end}`)).rows,W=can("write");
+  EV.rows=R;EV.sel=new Set([...EV.sel].filter(id=>R.some(r=>r.id===id)));
+  const state=r=>r.irn?`<span title="${esc(r.irn)}">IRN done</span>`:r.einv_problems.length?`<a href="#" class="red" onclick="evWhy(${r.id},'einv');return false">${r.einv_problems.length} to fix</a>`:`<b>Ready</b>`;
+  const ew=r=>r.kind!=="Sales"?"":r.ewb_no?`<span title="valid till ${r.ewb_valid?r.ewb_valid.split("-").reverse().join("-"):"?"}">${r.ewb_no}</span>`:r.ewb_problems.length?`<a href="#" class="${r.ewb_needed?"red":"muted"}" onclick="evWhy(${r.id},'ewb');return false">${r.ewb_problems.length} to fix</a>`:`<b>Ready</b>`;
+  $("#main").innerHTML=`<div class="card"><h3>E-invoice &amp; e-way bill</h3>
+   <p class="muted" style="margin-top:0">EasyTally works offline, so it <b>prepares the JSON file</b>; you upload it on the GST portals (e-invoice portal / e-way bill portal) and enter the numbers they return here. Each document is checked first, and anything the portal would reject is listed in plain words. A document with an IRN is locked, as on the portal. An e-way bill is needed for goods worth more than ₹50,000 (the amounts in red below).</p>
+   <div class="row" style="margin:0 0 10px"><label style="margin:0">From</label><input type="date" id="evs" value="${EV.start}" style="width:auto"><label style="margin:0">to</label><input type="date" id="eve" value="${EV.end}" style="width:auto"><button class="b" onclick="EV.start=$('#evs').value;EV.end=$('#eve').value;einv()">Show</button></div>
+   <div class="row" style="margin:0 0 10px"><button class="b p" onclick="evDownload('einvoice.json')">Download e-invoice JSON</button><button class="b p" onclick="evDownload('ewaybill.json')">Download e-way bill JSON</button>
+   <label style="margin:0;display:flex;align-items:center;gap:6px"><input type="checkbox" id="evskip" style="width:auto"> leave out documents with problems</label></div>
+   ${R.length?table(["",'Date',"Number","Party","Type","Amount","E-invoice","E-way bill",""],R.map(r=>`<tr><td><input type="checkbox" style="width:auto" ${EV.sel.has(r.id)?"checked":""} onchange="evTick(${r.id},this.checked)"></td><td>${r.date.split("-").reverse().join("-")}</td><td><a href="#" class="dl" onclick="voucherView(${r.id});return false">${esc(r.number)}</a></td><td>${esc(r.party)}</td><td>${r.kind}</td><td class="n${r.ewb_needed?" red":""}">${r.total}</td><td>${state(r)}</td><td>${ew(r)}</td><td>${W?`<button class="b" onclick="evRecord(${r.id})">Enter portal numbers</button>`:""}</td></tr>`),[5]):`<p class="muted">No sales invoices or credit notes in this period.</p>`}</div>
+  <div class="card" id="evd" style="display:none"></div>`;
+});
+const evTick=(id,on)=>{on?EV.sel.add(id):EV.sel.delete(id)};
+const evWhy=(id,which)=>{
+  const r=EV.rows.find(x=>x.id===id),list=which==="einv"?r.einv_problems:r.ewb_problems;
+  $("#evd").style.display="";$("#evd").innerHTML=`<h3>${esc(r.number)}: ${which==="einv"?"e-invoice":"e-way bill"}</h3><ul style="margin:0;padding-left:20px">${list.map(p=>`<li>${esc(p)}</li>`).join("")}</ul>`;
+  $("#evd").scrollIntoView({behavior:"smooth"});
+};
+const evDownload=what=>{
+  if(!EV.sel.size)return toast("Tick the invoices to include first",true);
+  const ids=[...EV.sel].join(","),skip=$("#evskip").checked?1:0;
+  fetch(`/api/${what}?ids=${ids}&skip=${skip}`,{headers:{"X-EasyTally":"1"}}).then(async r=>{
+    if(!r.ok){const j=await r.json().catch(()=>({}));return toast(j.error||"Could not make the file",true)}
+    const a=document.createElement("a");a.href=URL.createObjectURL(await r.blob());a.download=what==="einvoice.json"?"e-invoice.json":"e-way-bill.json";a.click();toast("File downloaded: upload it on the portal");
+  });
+};
+const evRecord=guard(async id=>{
+  const r=EV.rows.find(x=>x.id===id),V=(await api("/api/voucher?id="+id)).invoice.einv||{};
+  const d=$("#evd");d.style.display="";
+  d.innerHTML=`<h3>${esc(r.number)}: numbers from the portals</h3>
+   <p class="muted" style="margin-top:0">Copy these exactly from the portal's reply. With an IRN saved the document is locked against edits and deletion.</p>
+   <div class="grid"><div style="grid-column:span 3"><label>IRN (64 characters)</label><input id="vi" value="${esc(V.irn||"")}"></div>
+   <div><label>Ack no.</label><input id="va" value="${esc(V.ack_no||"")}"></div><div><label>Ack date</label><input type="date" id="vad" value="${V.ack_date||""}"></div><div></div>
+   <div><label>E-way bill no. (12 digits)</label><input id="vw" value="${esc(V.ewb_no||"")}"></div><div><label>Generated on</label><input type="date" id="vwd" value="${V.ewb_date||""}"></div><div><label>Valid till</label><input type="date" id="vwv" value="${V.ewb_valid||""}"></div></div>
+   <div class="row"><button class="b p" onclick="evSave(${id})">Save</button>${V.irn?`<button class="b" onclick="evClear(${id},'irn')" title="After cancelling the IRN on the portal">Clear IRN (cancelled on portal)</button>`:""}${V.ewb_no?`<button class="b" onclick="evClear(${id},'ewb')">Clear e-way bill</button>`:""}</div>`;
+  d.scrollIntoView({behavior:"smooth"});
+});
+const evSave=guard(async id=>{await api("/api/einvoice/record",{id,irn:$("#vi").value,ack_no:$("#va").value,ack_date:$("#vad").value,ewb_no:$("#vw").value,ewb_date:$("#vwd").value,ewb_valid:$("#vwv").value});toast("Saved");einv()});
+const evClear=guard(async(id,what)=>{if(confirm(what==="irn"?"Clear the IRN? Do this only after cancelling it on the e-invoice portal.":"Clear the e-way bill number?")){await api("/api/einvoice/clear",{id,what});einv()}});
+
 /* ---------- GSTR-2B reconciliation ---------- */
 let G2={period:"",filter:"problems"};
 const G2_PROBLEM=["Mismatch","Probable","Missing in books","In books only"];
@@ -888,7 +939,7 @@ async function admin(){
   const [S,U,A,TS2]=await Promise.all([api("/api/settings"),api("/api/users"),api("/api/audit"),api("/api/taxsections")]);TS=TS2;
   const f=(id,label,v,span)=>`<div${span?` style="grid-column:span ${span}"`:""}><label>${label}</label><input id="${id}" value="${esc(v)}"></div>`;
   $("#main").innerHTML=`<div class="card"><h3>Company details <span class="muted">(printed on invoices, used in GST returns)</span></h3>
-   <div class="grid">${f("sn","Company name",S.name,2)}${f("sa","Address",S.address,2)}${f("sp","Phone",S.phone)}${f("se","Email",S.email)}
+   <div class="grid">${f("sn","Company name",S.name,2)}${f("sa","Address",S.address,2)}${f("sci","City / location",S.city||"")}${f("spc","PIN code",S.pincode||"")}${f("sp","Phone",S.phone)}${f("se","Email",S.email)}
    <div><label>State</label><select id="ss">${stateOpts(S.state)}</select></div>${f("sg","GSTIN",S.gstin)}${f("sx","PAN",S.pan)}</div>
    <h3 style="margin:16px 0 6px">Cash limits <span class="muted">(entries above these are flagged in red)</span></h3>
    <div class="grid">${f("scp","Cash payment limit (₹) — Sec 40A(3): 10,000",S.cash_payment_limit||META.cash_limits.payment)}
@@ -952,7 +1003,7 @@ const fyClose=guard(async()=>{
   toast(`Created "${r.name}". Use Switch company to open it.`);admin();
 });
 const fyLock=guard(async()=>{await api("/api/settings",{lock_date:$("#fyl").value});toast($("#fyl").value?"Books locked":"Books unlocked");admin()});
-const saveSettings=guard(async()=>{await api("/api/settings",{name:$("#sn").value,address:$("#sa").value,phone:$("#sp").value,email:$("#se").value,state:$("#ss").value,gstin:$("#sg").value,pan:$("#sx").value,cash_payment_limit:$("#scp").value,cash_receipt_limit:$("#scr").value,cash_limit_mode:$("#scm").value,invoice_prefix:$("#sip").value,round_invoices:$("#sri").value,stock_check:$("#ssc").value,bank_details:$("#sb").value,terms:$("#st").value});toast("Company details saved");start()});
+const saveSettings=guard(async()=>{await api("/api/settings",{name:$("#sn").value,address:$("#sa").value,city:$("#sci").value,pincode:$("#spc").value,phone:$("#sp").value,email:$("#se").value,state:$("#ss").value,gstin:$("#sg").value,pan:$("#sx").value,cash_payment_limit:$("#scp").value,cash_receipt_limit:$("#scr").value,cash_limit_mode:$("#scm").value,invoice_prefix:$("#sip").value,round_invoices:$("#sri").value,stock_check:$("#ssc").value,bank_details:$("#sb").value,terms:$("#st").value});toast("Company details saved");start()});
 const addUser=guard(async()=>{await api("/api/users",{username:$("#nu").value,password:$("#np").value,role:$("#nr").value});toast("User added");admin()});
 const userUpd=guard(async(id,patch)=>{await api("/api/users/update",{id,...patch});toast("Updated");admin()});
 const resetPw=guard(async id=>{const p=prompt("New password (at least 8 characters):");if(p===null)return;await api("/api/users/update",{id,password:p});toast("Password set")});

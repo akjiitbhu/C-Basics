@@ -11,8 +11,10 @@ import tempfile
 import threading
 from calendar import monthrange
 
-from .. import auth, backup, db, gst_returns, gstr2b, orders, reports, tally_xml, tds
-from ..accounting import INVOICE_KINDS, Books, CashLimitError, display_date, parse_date
+from .. import auth, backup, db, einvoice, gst_returns, gstr2b, orders, reports, tally_xml, tds
+from datetime import date
+
+from ..accounting import INVOICE_KINDS, Books, CashLimitError, display_date, fy_start, parse_date
 from ..bank_import import StatementError, check_consistency, parse_statement_ex
 from ..gst import GST_RATES, STATES
 from ..invoice_pdf import invoice_html, invoice_pdf
@@ -239,19 +241,22 @@ class Api:
     def ledgers(self, q, body, raw):
         return [{"id": l["id"], "name": l["name"], "group": l["group_name"],
                  "opening": fmt_dr_cr(l["opening"]), "gstin": l["gstin"], "state": l["state"],
-                "credit_days": l["credit_days"], "pan": l["pan"], "tax_section_id": l["tax_section_id"] or ""}
+                "credit_days": l["credit_days"], "pan": l["pan"], "tax_section_id": l["tax_section_id"] or "",
+                "address": l["address"], "city": l["city"], "pincode": l["pincode"]}
                 for l in self._b().ledgers(q.get("group"))]
 
     def ledger_add(self, q, body, raw):
         i = self._b().add_ledger(body.get("name", ""), body.get("group", ""), body.get("opening") or "0",
                                  body.get("side", "Dr"), body.get("gstin", ""), body.get("state", ""),
-                                 body.get("credit_days") or 0, body.get("pan", ""), body.get("tax_section_id"))
+                                 body.get("credit_days") or 0, body.get("pan", ""), body.get("tax_section_id"),
+                                 body.get("address", ""), body.get("city", ""), body.get("pincode", ""))
         return {"id": i}
 
     def ledger_update(self, q, body, raw):
         kw = {"tax_section_id": body["tax_section_id"]} if "tax_section_id" in body else {}
         self._b().update_ledger(_int(body.get("id")), body.get("name"), body.get("gstin"), body.get("state"),
-                                body.get("credit_days"), body.get("pan"), **kw)
+                                body.get("credit_days"), body.get("pan"), address=body.get("address"),
+                                city=body.get("city"), pincode=body.get("pincode"), **kw)
         return {"ok": True}
 
     def ledger_delete(self, q, body, raw):
@@ -336,7 +341,9 @@ class Api:
         ro = body.get("round_off")
         o = {"pos": body.get("pos") or "", "round_off": ro if isinstance(ro, bool) else None,
              "credit_days": body.get("credit_days"), "ship_to": body.get("ship_to"),
-             "vehicle_no": body.get("vehicle_no"), "transporter": body.get("transporter"), "lr_no": body.get("lr_no")}
+             "vehicle_no": body.get("vehicle_no"), "transporter": body.get("transporter"), "lr_no": body.get("lr_no"),
+             "trans_id": body.get("trans_id"), "trans_mode": body.get("trans_mode"), "distance": body.get("distance"),
+             "veh_type": body.get("veh_type")}
         if "order_id" in body:                       # absent on an edit = keep the existing link
             o["order_id"] = body.get("order_id")
         if "tax_section" in body:                    # likewise for the TDS / TCS section
@@ -397,6 +404,48 @@ class Api:
         data = invoice_pdf(b, vid)
         name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (v["ref"] or f"{v['number']}"))
         return ("application/pdf", data, f"invoice_{name}.pdf")
+
+    # ---- e-invoice / e-way bill JSON ---------------------------------------------
+    @staticmethod
+    def _ids(q, body):
+        raw = body.get("ids") if body.get("ids") is not None else q.get("ids", "")
+        if isinstance(raw, str):
+            raw = [x for x in raw.split(",") if x.strip()]
+        return [_int(x) for x in raw]
+
+    def einv_list(self, q, body, raw):
+        start = parse_date(q["start"]) if q.get("start") else fy_start()
+        end = parse_date(q["end"]) if q.get("end") else date.today().isoformat()
+        return {"rows": [{**r, "total": f"{r['total'] / 100:,.2f}"} for r in einvoice.status_rows(self._b(), start, end)]}
+
+    def _einv_download(self, q, body, builder, name):
+        ids = self._ids(q, body)
+        if not ids:
+            raise ValueError("Select at least one invoice")
+        data, bad = builder(self._b(), ids, skip_invalid=str(q.get("skip", "")) == "1")
+        if data is None:
+            nums = {r["id"]: r["number"] for r in einvoice.status_rows(self._b(), "0000-01-01", "9999-12-31")}
+            raise ApiError("; ".join(f"{nums.get(v, v)}: {' '.join(p)}" for v, p in bad.items()))
+        return ("application/json", data, name)
+
+    def einv_json(self, q, body, raw):
+        return self._einv_download(q, body, einvoice.einvoice_file, "e-invoice.json")
+
+    def ewb_json(self, q, body, raw):
+        return self._einv_download(q, body, einvoice.ewb_file, "e-way-bill.json")
+
+    def einv_check(self, q, body, raw):
+        vid = _int(q.get("id"))
+        return {"einvoice": einvoice.build_einvoice(self._b(), vid)[1], "ewb": einvoice.build_ewb(self._b(), vid)[1]}
+
+    def einv_record(self, q, body, raw):
+        keys = ("irn", "ack_no", "ack_date", "ewb_no", "ewb_date", "ewb_valid")
+        einvoice.record(self._b(), _int(body.get("id")), **{k: body[k] for k in keys if k in body})
+        return {"ok": True}
+
+    def einv_clear(self, q, body, raw):
+        einvoice.clear(self._b(), _int(body.get("id")), body.get("what", ""))
+        return {"ok": True}
 
     # ---- GSTR-2B reconciliation --------------------------------------------------
     def gstr2b_list(self, q, body, raw):
@@ -841,6 +890,9 @@ ROUTES = {
     ("POST", "/api/invoices/preview"): (Api.invoice_preview, "read"), ("GET", "/api/invoice.pdf"): (Api.invoice_pdf, "read"),
     ("GET", "/api/invoice.html"): (Api.invoice_html, "read"),
     ("GET", "/api/year/preview"): (Api.year_preview, "admin"), ("POST", "/api/year/close"): (Api.year_close, "admin"),
+    ("GET", "/api/einvoice"): (Api.einv_list, "read"), ("GET", "/api/einvoice/check"): (Api.einv_check, "read"),
+    ("GET", "/api/einvoice.json"): (Api.einv_json, "read"), ("GET", "/api/ewaybill.json"): (Api.ewb_json, "read"),
+    ("POST", "/api/einvoice/record"): (Api.einv_record, "write"), ("POST", "/api/einvoice/clear"): (Api.einv_clear, "write"),
     ("GET", "/api/gstr2b"): (Api.gstr2b_list, "read"), ("POST", "/api/gstr2b/import"): (Api.gstr2b_import, "write"),
     ("GET", "/api/gstr2b/rows"): (Api.gstr2b_rows, "read"), ("GET", "/api/gstr2b/candidates"): (Api.gstr2b_candidates, "read"),
     ("POST", "/api/gstr2b/link"): (Api.gstr2b_link, "write"), ("POST", "/api/gstr2b/unlink"): (Api.gstr2b_unlink, "write"),
@@ -881,6 +933,7 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
+    "/api/einvoice/record": "E-invoice / e-way bill details recorded", "/api/einvoice/clear": "E-invoice / e-way bill details cleared",
     "/api/gstr2b/import": "GSTR-2B imported", "/api/gstr2b/link": "GSTR-2B document matched by hand",
     "/api/gstr2b/unlink": "GSTR-2B match removed", "/api/gstr2b/delete": "GSTR-2B import deleted",
     "/api/taxsections": "TDS / TCS section saved", "/api/taxsections/delete": "TDS / TCS section deleted",

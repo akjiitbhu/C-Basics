@@ -66,6 +66,7 @@ def _collect(b: Books, voucher_id: int):
     inv = dict(inv)
     inv["order_no"] = ""
     inv["tds"] = b._voucher_tds(voucher_id)
+    inv["einv"] = b._einv_log(voucher_id)
     if inv["order_id"]:
         from .orders import order_no
         o = b.conn.execute("SELECT kind, number FROM orders WHERE id=?", (inv["order_id"],)).fetchone()
@@ -79,6 +80,12 @@ def _terms_lines(inv, party, co):
     out = [("Place of supply", _state_text(pos))]
     if inv["order_no"]:
         out.append(("Order no.", inv["order_no"]))
+    e = inv["einv"]
+    if e and e["irn"]:
+        out.append(("IRN", e["irn"]))
+        out.append(("Ack no. / date", f"{e['ack_no']}  {display_date(e['ack_date']) if e['ack_date'] else ''}".strip()))
+    if e and e["ewb_no"]:
+        out.append(("E-way bill no.", e["ewb_no"]))
     if inv["due_date"]:
         out.append(("Due date", display_date(inv["due_date"]) + (f" ({inv['credit_days']} days)" if inv["credit_days"] else "")))
     for key, label in (("ship_to", "Ship to"), ("transporter", "Transporter"), ("vehicle_no", "Vehicle no."), ("lr_no", "LR / GR no.")):

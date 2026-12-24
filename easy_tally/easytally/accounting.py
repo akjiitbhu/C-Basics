@@ -63,7 +63,7 @@ def fy_start(today: date = None) -> str:
 VOUCHER_TYPES = ["Payment", "Receipt", "Journal", "Contra"]
 INVOICE_KINDS = ["Sales", "Purchase", "Credit Note", "Debit Note"]
 SETTING_KEYS = ["name", "address", "phone", "email", "state", "gstin", "pan", "bank_details", "terms",
-                "cash_payment_limit", "cash_receipt_limit", "cash_limit_mode", "round_invoices", "invoice_prefix", "lock_date", "stock_check"]
+                "cash_payment_limit", "cash_receipt_limit", "cash_limit_mode", "round_invoices", "invoice_prefix", "lock_date", "stock_check", "city", "pincode"]
 # Cash limits (India): Sec 40A(3) disallows cash payments above Rs 10,000 per person per day; Sec 269ST bars
 # receiving Rs 2,00,000 or more in cash per person per day. A limit is "exceeded" when the amount is GREATER
 # than it, so the receipt default is one paisa below 2 lakh. Both are editable; mode: warn | block | off.
@@ -160,6 +160,8 @@ class Books:
                     raise ValueError("Cash limits cannot be negative")
         if clean.get("cash_limit_mode") and clean["cash_limit_mode"] not in CASH_MODES:
             raise ValueError("Cash limit mode must be warn, block or off")
+        if clean.get("pincode") and not re.fullmatch(r"[1-9][0-9]{5}", clean["pincode"]):
+            raise ValueError("PIN code must be 6 digits")
         if clean.get("stock_check") not in (None, "", "off", "block"):
             raise ValueError("stock_check must be off or block")
         if clean.get("lock_date"):
@@ -291,8 +293,15 @@ class Books:
             raise ValueError("Credit days must be between 0 and 365")
         return days
 
+    @staticmethod
+    def _pincode(value) -> str:
+        pin = str(value or "").strip()
+        if pin and not re.fullmatch(r"[1-9][0-9]{5}", pin):
+            raise ValueError("PIN code must be 6 digits")
+        return pin
+
     def add_ledger(self, name, group, opening="0", side="Dr", gstin="", state="", credit_days=0, pan="",
-                   tax_section_id=None) -> int:
+                   tax_section_id=None, address="", city="", pincode="") -> int:
         name = name.strip()
         if not name:
             raise ValueError("Ledger name is required")
@@ -305,8 +314,10 @@ class Books:
         pan, section = tds.clean_pan(pan), self._party_section(tax_section_id)
         try:
             cur = self.conn.execute(
-                "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days, pan, tax_section_id) VALUES (?,?,?,?,?,?,?,?)",
-                (name, self.group_id(group), signed, gstin, state, self._credit_days(credit_days), pan, section))
+                "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days, pan, tax_section_id, address, city, pincode)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (name, self.group_id(group), signed, gstin, state, self._credit_days(credit_days), pan, section,
+                 (address or "").strip()[:200], (city or "").strip()[:60], self._pincode(pincode)))
         except sqlite3.IntegrityError:
             raise ValueError(f"Ledger '{name}' already exists")
         self.conn.commit()
@@ -320,7 +331,7 @@ class Books:
         return int(section_id)
 
     def update_ledger(self, ledger_id, name=None, gstin=None, state=None, credit_days=None, pan=None,
-                      tax_section_id="keep"):
+                      tax_section_id="keep", address=None, city=None, pincode=None):
         """Change a ledger's name, GSTIN, state or credit days. (Group and opening balance are left alone.)"""
         row = self.get_ledger(ledger_id)
         if not row:
@@ -335,8 +346,12 @@ class Books:
         pan_new = row["pan"] if pan is None else tds.clean_pan(pan)
         section = row["tax_section_id"] if tax_section_id == "keep" else self._party_section(tax_section_id)
         try:
-            self.conn.execute("UPDATE ledgers SET name=?, gstin=?, state=?, credit_days=?, pan=?, tax_section_id=? WHERE id=?",
-                              (new_name, gstin_new, state_new, days, pan_new, section, ledger_id))
+            self.conn.execute(
+                "UPDATE ledgers SET name=?, gstin=?, state=?, credit_days=?, pan=?, tax_section_id=?, address=?, city=?, pincode=? WHERE id=?",
+                (new_name, gstin_new, state_new, days, pan_new, section,
+                 row["address"] if address is None else address.strip()[:200],
+                 row["city"] if city is None else city.strip()[:60],
+                 row["pincode"] if pincode is None else self._pincode(pincode), ledger_id))
         except sqlite3.IntegrityError:
             raise ValueError(f"Ledger '{new_name}' already exists")
         self.conn.commit()
@@ -532,7 +547,9 @@ class Books:
         if inv:
             out["invoice"] = {"kind": inv["kind"], "party_id": inv["party_id"], "pos": inv["pos"],
                               "round_off": inv["round_off"] / 100, "due_date": inv["due_date"],
-                              "credit_days": inv["credit_days"], "order_id": inv["order_id"], "tds": self._voucher_tds(voucher_id), "ship_to": inv["ship_to"],
+                              "credit_days": inv["credit_days"], "order_id": inv["order_id"],
+                              "trans_id": inv["trans_id"], "trans_mode": inv["trans_mode"], "distance": inv["distance"],
+                              "veh_type": inv["veh_type"], "einv": self._einv_log(voucher_id), "tds": self._voucher_tds(voucher_id), "ship_to": inv["ship_to"],
                               "vehicle_no": inv["vehicle_no"], "transporter": inv["transporter"], "lr_no": inv["lr_no"],
                               "total": inv["total"] / 100,
                               "lines": [{"item_id": l["item_id"], "name": l["name"], "qty": l["qty"], "rate": l["rate"] / 100,
@@ -548,6 +565,7 @@ class Books:
         row = self.conn.execute("SELECT date FROM vouchers WHERE id=?", (voucher_id,)).fetchone()
         if row:
             self._check_lock(row["date"])
+            self._check_no_irn(voucher_id, "deleted")
         # Any staged bank row pointing at this voucher is released (ON DELETE SET NULL).
         self.conn.execute("DELETE FROM vouchers WHERE id=?", (voucher_id,))
         self.conn.commit()
@@ -725,6 +743,17 @@ class Books:
             entries.append((self.ledger_id("Round Off"), other_side if d > 0 else party_side, abs(d) / 100))
         return entries
 
+    def _einv_log(self, voucher_id):
+        r = self.conn.execute("SELECT * FROM einvoice_log WHERE voucher_id=?", (voucher_id,)).fetchone()
+        return dict(r) if r else None
+
+    def _check_no_irn(self, voucher_id, what="changed"):
+        """A document that has an IRN is locked: the portal holds it, so it must be cancelled there first."""
+        r = self.conn.execute("SELECT irn FROM einvoice_log WHERE voucher_id=? AND irn<>''", (voucher_id,)).fetchone()
+        if r:
+            raise ValueError(f"This document has an e-invoice IRN ({r['irn'][:12]}...) and cannot be {what}. Cancel the IRN on the "
+                             "e-invoice portal (allowed within 24 hours of generating it), then clear it under E-Invoice / E-Way.")
+
     def _voucher_tds(self, voucher_id):
         t = self.conn.execute("SELECT t.*, s.code, s.kind FROM invoice_tds t JOIN tax_sections s ON s.id=t.section_id "
                               "WHERE t.voucher_id=?", (voucher_id,)).fetchone()
@@ -743,6 +772,26 @@ class Books:
             raise ValueError("The party must be the same as on the order")
         return int(order_id)
 
+    @staticmethod
+    def _transport(opts):
+        """E-way bill transport details stored with an invoice."""
+        tid = str(opts.get("trans_id") or "").strip().upper()
+        if tid and not re.fullmatch(r"[0-9A-Z]{15}", tid):
+            raise ValueError("Transporter ID must be the transporter's 15-character GSTIN")
+        mode = str(opts.get("trans_mode") or "1")
+        if mode not in ("1", "2", "3", "4"):
+            raise ValueError("Mode of transport must be road, rail, air or ship")
+        try:
+            dist = int(opts.get("distance") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("Distance must be a whole number of km")
+        if not 0 <= dist <= 4000:
+            raise ValueError("Distance must be between 0 and 4000 km")
+        vt = str(opts.get("veh_type") or "R").upper()
+        if vt not in ("R", "O"):
+            raise ValueError("Vehicle type must be R (regular) or O (over-dimensional cargo)")
+        return {"trans_id": tid, "trans_mode": mode, "distance": dist, "veh_type": vt}
+
     def _invoice_terms(self, party_id, iso_date, opts, kind=None):
         """Due date and shipping details to store with an invoice."""
         party = self.get_ledger(party_id)
@@ -751,16 +800,18 @@ class Books:
         text = lambda k: str(opts.get(k) or "").strip()[:300]
         return {"credit_days": days, "due_date": due, "pos": (opts.get("pos") or "").strip(),
                 "ship_to": text("ship_to"), "vehicle_no": text("vehicle_no"),
-                "transporter": text("transporter"), "lr_no": text("lr_no"),
+                "transporter": text("transporter"), "lr_no": text("lr_no"), **self._transport(opts),
                 "order_id": self._invoice_order(kind, party_id, opts.get("order_id"))}
 
     def _write_invoice_rows(self, vid, kind, party_id, inv, terms):
         self.conn.execute(
             "INSERT INTO invoices(voucher_id, kind, party_id, intra_state, taxable, cgst, sgst, igst, total, round_off,"
-            " due_date, credit_days, pos, ship_to, vehicle_no, transporter, lr_no, order_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " due_date, credit_days, pos, ship_to, vehicle_no, transporter, lr_no, order_id, trans_id, trans_mode, distance, veh_type)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (vid, kind, party_id, int(inv["intra_state"]), inv["taxable"], inv["cgst"], inv["sgst"], inv["igst"],
              inv["total"], inv["round_off"], terms["due_date"], terms["credit_days"], terms["pos"], terms["ship_to"],
-             terms["vehicle_no"], terms["transporter"], terms["lr_no"], terms["order_id"]))
+             terms["vehicle_no"], terms["transporter"], terms["lr_no"], terms["order_id"], terms["trans_id"],
+             terms["trans_mode"], terms["distance"], terms["veh_type"]))
         t = inv.get("tds")
         if t:
             self.conn.execute("INSERT INTO invoice_tds(voucher_id, section_id, gross, base, rate, amount) VALUES (?,?,?,?,?,?)",
@@ -812,6 +863,7 @@ class Books:
         row = self.conn.execute("SELECT kind FROM invoices WHERE voucher_id=?", (voucher_id,)).fetchone()
         if not row:
             raise ValueError("Invoice not found")
+        self._check_no_irn(voucher_id, "edited")
         kind = row["kind"]
         inv = self.preview_invoice(kind, party_id, lines, pos=opts.get("pos"), round_off=opts.get("round_off"))
         iso = parse_date(vdate)
@@ -833,8 +885,12 @@ class Books:
                                   [(voucher_id, lid, a) for lid, a in signed])
             self.conn.execute("DELETE FROM invoice_lines WHERE voucher_id=?", (voucher_id,))
             self.conn.execute("DELETE FROM invoice_tds WHERE voucher_id=?", (voucher_id,))
+            keep_log = self._einv_log(voucher_id)           # e-way bill details survive an edit (the IRN case is refused above)
             self.conn.execute("DELETE FROM invoices WHERE voucher_id=?", (voucher_id,))
             self._write_invoice_rows(voucher_id, kind, party_id, inv, terms)
+            if keep_log:
+                self.conn.execute("INSERT INTO einvoice_log(voucher_id, irn, ack_no, ack_date, ewb_no, ewb_date, ewb_valid) "
+                                  "VALUES (:voucher_id,:irn,:ack_no,:ack_date,:ewb_no,:ewb_date,:ewb_valid)", keep_log)
             self.conn.commit()
         except Exception:
             self.conn.rollback()
@@ -1267,14 +1323,16 @@ class Books:
                     opening -= plan["profit"]
                 row = nc.execute("SELECT id FROM ledgers WHERE name=?", (l["name"],)).fetchone()
                 if row:
-                    nc.execute("UPDATE ledgers SET opening=?, gstin=?, state=?, credit_days=?, pan=? WHERE id=?",
-                               (opening, l["gstin"], l["state"], l["credit_days"], l["pan"], row["id"]))
+                    nc.execute("UPDATE ledgers SET opening=?, gstin=?, state=?, credit_days=?, pan=?, address=?, city=?, pincode=? WHERE id=?",
+                               (opening, l["gstin"], l["state"], l["credit_days"], l["pan"], l["address"], l["city"], l["pincode"],
+                                row["id"]))
                     ids[l["id"]] = row["id"]
                 else:
                     ids[l["id"]] = nc.execute(
-                        "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days, pan) VALUES (?,?,?,?,?,?,?)",
+                        "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days, pan, address, city, pincode)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (l["name"], new.group_id(l["group_name"]), opening, l["gstin"], l["state"], l["credit_days"],
-                         l["pan"])).lastrowid
+                         l["pan"], l["address"], l["city"], l["pincode"])).lastrowid
             row = nc.execute("SELECT id, opening FROM ledgers WHERE name=?", (retained,)).fetchone()
             if row:
                 if not any(l["name"] == retained for l in self.ledgers()):
