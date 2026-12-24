@@ -193,7 +193,7 @@ class ServiceItems(Base):
         freight = self.b.add_stock_item("Freight", unit="Job", hsn="996511", gst_rate=18, is_service=True, opening_qty=5, opening_value="500")
         self.assertEqual((self.b.stock_items()[0]["is_service"], self.b.stock_items()[0]["opening_qty"]), (1, 0))   # opening stock ignored
         self.b.add_invoice("Sales", "05-04-2026", self.far, [(self.item, 1, "1000"), (freight, 1, "200")])
-        self.assertEqual(self.b.balances()[self.b.ledger_id("Output IGST")], -(18000 + 3600))               # freight is taxed
+        self.assertEqual(self.b.balances()[self.b.ledger_id("Output IGST 18%")], -(18000 + 3600))               # freight is taxed
         names = [r[0] for r in reports.stock_summary(self.b, "2026-04-30").rows]
         self.assertIn("Widget", names)
         self.assertNotIn("Freight", names)

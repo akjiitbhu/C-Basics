@@ -119,8 +119,10 @@ class GstAtCompanyCreation(unittest.TestCase):
     def test_gst_ledgers_exist_from_the_start(self):
         b = books(self)
         names = {l["name"]: l["group_name"] for l in b.ledgers()}
-        for led in ("Output CGST", "Output SGST", "Output IGST", "Input CGST", "Input SGST", "Input IGST"):
-            self.assertEqual(names[led], "Duties & Taxes")
+        for side in ("Output", "Input"):
+            for led in ("CGST 2.5%", "SGST 2.5%", "IGST 5%", "CGST 9%", "SGST 9%", "IGST 18%"):
+                self.assertEqual(names[f"{side} {led}"], "Duties & Taxes")
+        self.assertNotIn("Output CGST", names)                          # one ledger per tax and rate, not one per tax
         self.assertIn("Sales", names)
         self.assertIn("Purchase", names)
 

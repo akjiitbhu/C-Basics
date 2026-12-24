@@ -65,7 +65,7 @@ class NotesAndEditTests(unittest.TestCase):
         bal = b.balances()
         self.assertEqual(bal[b.ledger_id("Sales")], -60000)                 # 800 - 200 = 600
         self.assertEqual(bal[cust], 70800)                                   # 944 - 236
-        self.assertEqual(bal[b.ledger_id("Output CGST")], -5400)             # 72 - 18
+        self.assertEqual(bal[b.ledger_id("Output CGST 9%")], -5400)             # 72 - 18
         self.assertEqual(sum(bal.values()), 0)
         stock = reports.stock_summary(b, "2026-04-30")
         self.assertEqual(stock.rows[0][3], "3")                              # net outward 4 - 1
@@ -85,7 +85,7 @@ class NotesAndEditTests(unittest.TestCase):
         b.add_invoice("Debit Note", "03-04-2026", sup, [(item, 2, "100")])
         bal = b.balances()
         self.assertEqual(bal[b.ledger_id("Purchase")], 80000)
-        self.assertEqual(bal[b.ledger_id("Input IGST")], 4000)                    # 5% of (1000 - 200)
+        self.assertEqual(bal[b.ledger_id("Input IGST 5%")], 4000)                    # 5% of (1000 - 200)
         self.assertEqual(bal[sup], -84000)
         self.assertEqual(reports.stock_summary(b, "2026-04-30").rows[0][4], "8")
 
@@ -111,7 +111,7 @@ class NotesAndEditTests(unittest.TestCase):
         b.update_invoice(vid, "03-04-2026", c, [(item, 2, "100")], ref="X1")   # now inter-state
         bal = b.balances()
         self.assertEqual((bal[a], bal[c]), (0, 23600))
-        self.assertEqual((bal[b.ledger_id("Output CGST")], bal[b.ledger_id("Output IGST")]), (0, -3600))
+        self.assertEqual((bal[b.ledger_id("Output CGST 9%")], bal[b.ledger_id("Output IGST 18%")]), (0, -3600))
         self.assertEqual(sum(bal.values()), 0)
         v = b.get_voucher(vid)
         self.assertEqual(v["invoice"]["party_id"], c)

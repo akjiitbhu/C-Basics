@@ -150,7 +150,7 @@ class UISmoke(unittest.TestCase):
         i.item.set("Widget"); i.qty.set("2"); i.rate.set("500"); i.add_line()
         i.save()
         self.assertEqual(self.errors(), [])
-        self.assertEqual(self.books.balances()[self.books.ledger_id("Output IGST")], -18000)
+        self.assertEqual(self.books.balances()[self.books.ledger_id("Output IGST 18%")], -18000)
 
     def test_bank_import_and_post(self):
         bank_id = self.books.add_ledger("HDFC", "Bank Accounts", opening="50000")

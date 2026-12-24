@@ -135,7 +135,7 @@ async function picker(){
    <div class="grid"><div><label>Company name</label><input id="cn"></div>
    <div><label>State</label><select id="cs">${stateOpts("")}</select></div>
    <div><label>GSTIN (needed for GST invoices)</label><input id="cg" placeholder="e.g. 27ABCDE1234F1Z5"></div></div>
-   <p class="muted" style="margin:6px 0 0">The first two digits of a GSTIN are the state code, so the state is filled in from it. Every new company starts with the GST ledgers ready: <b>Output / Input CGST, SGST and IGST</b> (under Duties &amp; Taxes), plus Sales and Purchase.</p>
+   <p class="muted" style="margin:6px 0 0">The first two digits of a GSTIN are the state code, so the state is filled in from it. Every new company starts with the GST ledgers ready: <b>rate-wise GST ledgers</b> under Duties &amp; Taxes (Output / Input CGST 2.5% and 9%, SGST 2.5% and 9%, IGST 5% and 18%; another rate gets its own ledger the first time it is used), plus Sales and Purchase.</p>
    <div class="row"><button class="b p" onclick="newCo()">Create & open</button></div>
    <hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><h3>Restore from backup</h3>
    <div class="row"><input type="file" id="rf" accept=".zip,.db" style="width:auto"><button class="b" onclick="restoreFile('rf')">Restore</button></div>`:""}</div>`;
@@ -143,7 +143,7 @@ async function picker(){
 // Anything half-finished belongs to one company: never carry it into another one.
 function resetState(){VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
 const openCo=guard(async s=>{await api("/api/company/open",{slug:s});resetState();await start()});
-const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value,state:$("#cs").value,gstin:$("#cg").value});resetState();await start();toast("Company created. GST ledgers (Output / Input CGST, SGST, IGST) are ready under Duties & Taxes.")});
+const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value,state:$("#cs").value,gstin:$("#cg").value});resetState();await start();toast("Company created. Rate-wise GST ledgers (Output / Input CGST 9%, IGST 18%...) are ready under Duties & Taxes.")});
 const switchCompany=guard(async()=>{await api("/api/company/close",{});resetState();await start()});
 const quit=async()=>{if(!confirm("Quit EasyTally? Your data is saved."))return;try{await api("/api/shutdown",{})}catch{}document.body.innerHTML='<p style="padding:40px">EasyTally has stopped. You can close this tab. Start it again from the Start menu.</p>'};
 function go(t){TAB=t;start()}

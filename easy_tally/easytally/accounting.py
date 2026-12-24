@@ -637,13 +637,32 @@ class Books:
         totals["total"] = raw_total + rounding
         return dict(intra_state=intra, pos=place, lines=out_lines, **totals)
 
+    def _tax_ledger(self, prefix, tax, slab) -> int:
+        """The ledger for one tax at one rate ('Output CGST 9%' for an 18% line), created under Duties & Taxes on first use.
+
+        Companies that started before rate-wise ledgers keep their old 'Output CGST' style ledgers and history; new
+        and edited invoices post to the rate-wise ones.
+        """
+        rate = slab / 2 if tax in ("cgst", "sgst") else slab
+        name = f"{prefix} {tax.upper()} {rate:g}%"
+        row = self.conn.execute("SELECT id FROM ledgers WHERE name=?", (name,)).fetchone()
+        if row:
+            return row["id"]
+        return self.conn.execute("INSERT INTO ledgers(name, group_id) VALUES (?,?)",
+                                 (name, self.group_id("Duties & Taxes"))).lastrowid
+
     def _invoice_entries(self, kind, party_id, inv):
         main_name, prefix, party_side, other_side = self._invoice_plan(kind)
         entries = [(party_id, party_side, inv["total"] / 100),
                    (self.ledger_id(main_name), other_side, inv["taxable"] / 100)]
-        for tax in ("cgst", "sgst", "igst"):
-            if inv[tax]:
-                entries.append((self.ledger_id(f"{prefix} {tax.upper()}"), other_side, inv[tax] / 100))
+        by_rate = {}                                    # tax goes to a ledger for its own rate, e.g. "Output CGST 9%"
+        for l in inv["lines"]:
+            for tax in ("cgst", "sgst", "igst"):
+                if l[tax]:
+                    key = (tax, l["gst_rate"])
+                    by_rate[key] = by_rate.get(key, 0) + l[tax]
+        for (tax, slab), amount in sorted(by_rate.items(), key=lambda kv: (("cgst", "sgst", "igst").index(kv[0][0]), kv[0][1])):
+            entries.append((self._tax_ledger(prefix, tax, slab), other_side, amount / 100))
         d = inv.get("round_off", 0)
         if d:       # a positive round-off raises what the party owes, so it sits with the other side; a negative one opposes it
             entries.append((self.ledger_id("Round Off"), other_side if d > 0 else party_side, abs(d) / 100))
