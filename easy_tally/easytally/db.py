@@ -25,7 +25,32 @@ CREATE TABLE IF NOT EXISTS ledgers (
     opening INTEGER NOT NULL DEFAULT 0,        -- paise, Dr positive / Cr negative
     gstin TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT '',            -- 2-digit GST state code
-    credit_days INTEGER NOT NULL DEFAULT 0     -- default payment terms for invoices to/from this party
+    credit_days INTEGER NOT NULL DEFAULT 0,    -- default payment terms for invoices to/from this party
+    pan TEXT NOT NULL DEFAULT '',
+    tax_section_id INTEGER                     -- the TDS / TCS section suggested on this party's invoices
+);
+
+-- TDS (purchases) and TCS (sales): editable sections and what each invoice deducted or collected.
+CREATE TABLE IF NOT EXISTS tax_sections (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,                        -- 'TDS' | 'TCS'
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    rate REAL NOT NULL,                        -- percent
+    rate_nopan REAL NOT NULL,                  -- percent when the party has no PAN
+    th_single INTEGER NOT NULL DEFAULT 0,      -- paise: a single bill above this is chargeable
+    th_annual INTEGER NOT NULL DEFAULT 0,      -- paise: yearly total above this is chargeable
+    on_total INTEGER NOT NULL DEFAULT 0,       -- 1 = work on the invoice total (with GST), 0 = on the taxable value
+    on_excess INTEGER NOT NULL DEFAULT 0,      -- 1 = tax only the part above the annual threshold
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS invoice_tds (
+    voucher_id INTEGER PRIMARY KEY REFERENCES invoices(voucher_id) ON DELETE CASCADE,
+    section_id INTEGER NOT NULL REFERENCES tax_sections(id),
+    gross INTEGER NOT NULL,                    -- paise counted towards the threshold
+    base INTEGER NOT NULL,                     -- paise the tax was actually worked on
+    rate REAL NOT NULL,
+    amount INTEGER NOT NULL                    -- paise deducted / collected
 );
 
 CREATE TABLE IF NOT EXISTS vouchers (
@@ -326,7 +351,7 @@ def connect(path) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def migrate(conn: sqlite3.Connection):
@@ -374,6 +399,8 @@ def migrate(conn: sqlite3.Connection):
     if version < 4:
         # v4: bank reconciliation. Everything entered before this existed is left unreconciled.
         _add_columns(conn, "entries", {"bank_date": "TEXT"})
+    if version < 7:
+        _add_columns(conn, "ledgers", {"pan": "TEXT NOT NULL DEFAULT ''", "tax_section_id": "INTEGER"})
     if version < 6:
         _add_columns(conn, "invoices", {"order_id": "INTEGER"})     # the order an invoice was raised from
     if version < 5:
@@ -382,6 +409,9 @@ def migrate(conn: sqlite3.Connection):
         _add_columns(conn, "invoice_lines", {"godown_id": "INTEGER", "batch_no": "TEXT NOT NULL DEFAULT ''",
                                              "expiry": "TEXT NOT NULL DEFAULT ''"})
     conn.execute("INSERT OR IGNORE INTO godowns(name) VALUES ('Main Location')")
+    from . import tds
+    if version < 7:                       # a company starts with the standard list once; later edits and deletions stay
+        tds.seed(conn)
     _ensure_groups(conn)
     _ensure_ledgers(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -429,5 +459,7 @@ def init_company(conn: sqlite3.Connection, name: str, state: str = "", gstin: st
         lids[lname] = cur.lastrowid
     for kw, lname in DEFAULT_RULES:
         conn.execute("INSERT INTO bank_rules(keyword, ledger_id) VALUES (?,?)", (kw, lids[lname]))
+    from . import tds
+    tds.seed(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()

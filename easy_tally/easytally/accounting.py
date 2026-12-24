@@ -291,7 +291,8 @@ class Books:
             raise ValueError("Credit days must be between 0 and 365")
         return days
 
-    def add_ledger(self, name, group, opening="0", side="Dr", gstin="", state="", credit_days=0) -> int:
+    def add_ledger(self, name, group, opening="0", side="Dr", gstin="", state="", credit_days=0, pan="",
+                   tax_section_id=None) -> int:
         name = name.strip()
         if not name:
             raise ValueError("Ledger name is required")
@@ -300,16 +301,26 @@ class Books:
             raise ValueError("Opening balance must not be negative; choose Dr or Cr")
         signed = amount if side == "Dr" else -amount
         gstin, state = check_gstin_state(gstin, state)
+        from . import tds
+        pan, section = tds.clean_pan(pan), self._party_section(tax_section_id)
         try:
             cur = self.conn.execute(
-                "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days) VALUES (?,?,?,?,?,?)",
-                (name, self.group_id(group), signed, gstin, state, self._credit_days(credit_days)))
+                "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days, pan, tax_section_id) VALUES (?,?,?,?,?,?,?,?)",
+                (name, self.group_id(group), signed, gstin, state, self._credit_days(credit_days), pan, section))
         except sqlite3.IntegrityError:
             raise ValueError(f"Ledger '{name}' already exists")
         self.conn.commit()
         return cur.lastrowid
 
-    def update_ledger(self, ledger_id, name=None, gstin=None, state=None, credit_days=None):
+    def _party_section(self, section_id):
+        if section_id in (None, "", 0, "0"):
+            return None
+        if not self.conn.execute("SELECT 1 FROM tax_sections WHERE id=?", (section_id,)).fetchone():
+            raise ValueError("Unknown TDS / TCS section")
+        return int(section_id)
+
+    def update_ledger(self, ledger_id, name=None, gstin=None, state=None, credit_days=None, pan=None,
+                      tax_section_id="keep"):
         """Change a ledger's name, GSTIN, state or credit days. (Group and opening balance are left alone.)"""
         row = self.get_ledger(ledger_id)
         if not row:
@@ -320,9 +331,12 @@ class Books:
         gstin_new, state_new = check_gstin_state(row["gstin"] if gstin is None else gstin,
                                                  row["state"] if state is None else state)
         days = row["credit_days"] if credit_days is None else self._credit_days(credit_days)
+        from . import tds
+        pan_new = row["pan"] if pan is None else tds.clean_pan(pan)
+        section = row["tax_section_id"] if tax_section_id == "keep" else self._party_section(tax_section_id)
         try:
-            self.conn.execute("UPDATE ledgers SET name=?, gstin=?, state=?, credit_days=? WHERE id=?",
-                              (new_name, gstin_new, state_new, days, ledger_id))
+            self.conn.execute("UPDATE ledgers SET name=?, gstin=?, state=?, credit_days=?, pan=?, tax_section_id=? WHERE id=?",
+                              (new_name, gstin_new, state_new, days, pan_new, section, ledger_id))
         except sqlite3.IntegrityError:
             raise ValueError(f"Ledger '{new_name}' already exists")
         self.conn.commit()
@@ -518,7 +532,7 @@ class Books:
         if inv:
             out["invoice"] = {"kind": inv["kind"], "party_id": inv["party_id"], "pos": inv["pos"],
                               "round_off": inv["round_off"] / 100, "due_date": inv["due_date"],
-                              "credit_days": inv["credit_days"], "order_id": inv["order_id"], "ship_to": inv["ship_to"],
+                              "credit_days": inv["credit_days"], "order_id": inv["order_id"], "tds": self._voucher_tds(voucher_id), "ship_to": inv["ship_to"],
                               "vehicle_no": inv["vehicle_no"], "transporter": inv["transporter"], "lr_no": inv["lr_no"],
                               "total": inv["total"] / 100,
                               "lines": [{"item_id": l["item_id"], "name": l["name"], "qty": l["qty"], "rate": l["rate"] / 100,
@@ -587,6 +601,15 @@ class Books:
                     line.get("expiry"))
         t = tuple(line) + (None,) * (9 - len(line))
         return t[:9]
+
+    def preview_invoice_tds(self, kind, party_id, inv, tax_section, vdate=None, exclude_voucher=None):
+        """Add the TDS / TCS worked out for a section to a previewed invoice (in place) and return it."""
+        if tax_section in (None, "", 0, "0"):
+            return inv
+        from . import tds
+        iso = parse_date(vdate) if vdate else date.today().isoformat()
+        inv["tds"] = tds.compute(self, kind, party_id, int(tax_section), inv["taxable"], inv["total"], iso, exclude_voucher)
+        return inv
 
     def preview_invoice(self, kind, party_id, lines, pos=None, round_off=None):
         """Work out an invoice without saving it.
@@ -686,10 +709,26 @@ class Books:
                     by_rate[key] = by_rate.get(key, 0) + l[tax]
         for (tax, slab), amount in sorted(by_rate.items(), key=lambda kv: (("cgst", "sgst", "igst").index(kv[0][0]), kv[0][1])):
             entries.append((self._tax_ledger(prefix, tax, slab), other_side, amount / 100))
+        t = inv.get("tds")
+        if t and t["amount"]:
+            from . import tds
+            sec = self.conn.execute("SELECT * FROM tax_sections WHERE id=?", (t["section_id"],)).fetchone()
+            led = tds.payable_ledger(self, sec)
+            if t["kind"] == "TDS":                      # we owe the supplier less; the difference is owed to the government
+                entries[0] = (party_id, party_side, (inv["total"] - t["amount"]) / 100)
+                entries.append((led, party_side, t["amount"] / 100))
+            else:                                       # the customer owes more; the extra is owed to the government
+                entries[0] = (party_id, party_side, (inv["total"] + t["amount"]) / 100)
+                entries.append((led, other_side, t["amount"] / 100))
         d = inv.get("round_off", 0)
         if d:       # a positive round-off raises what the party owes, so it sits with the other side; a negative one opposes it
             entries.append((self.ledger_id("Round Off"), other_side if d > 0 else party_side, abs(d) / 100))
         return entries
+
+    def _voucher_tds(self, voucher_id):
+        t = self.conn.execute("SELECT t.*, s.code, s.kind FROM invoice_tds t JOIN tax_sections s ON s.id=t.section_id "
+                              "WHERE t.voucher_id=?", (voucher_id,)).fetchone()
+        return dict(t) if t else None
 
     def _invoice_order(self, kind, party_id, order_id):
         """Check an invoice may be linked to this order (same side, same party) and return its id."""
@@ -722,6 +761,10 @@ class Books:
             (vid, kind, party_id, int(inv["intra_state"]), inv["taxable"], inv["cgst"], inv["sgst"], inv["igst"],
              inv["total"], inv["round_off"], terms["due_date"], terms["credit_days"], terms["pos"], terms["ship_to"],
              terms["vehicle_no"], terms["transporter"], terms["lr_no"], terms["order_id"]))
+        t = inv.get("tds")
+        if t:
+            self.conn.execute("INSERT INTO invoice_tds(voucher_id, section_id, gross, base, rate, amount) VALUES (?,?,?,?,?,?)",
+                              (vid, t["section_id"], t["gross"], t["base"], t["rate"], t["amount"]))
         self.conn.executemany(
             "INSERT INTO invoice_lines(voucher_id, item_id, qty, rate, gst_rate, taxable, cgst, sgst, igst, discount, disc_pct,"
             " godown_id, batch_no, expiry) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -741,10 +784,12 @@ class Books:
     def add_invoice(self, kind, vdate, party_id, lines, narration="", ref="", **opts) -> int:
         """Post a Sales / Purchase invoice or a Credit / Debit Note as a balanced voucher + stock lines.
 
-        Options: pos, round_off, credit_days, ship_to, vehicle_no, transporter, lr_no, order_id (the order it bills).
+        Options: pos, round_off, credit_days, ship_to, vehicle_no, transporter, lr_no, order_id (the order it bills),
+        tax_section (id of the TDS section on a purchase / TCS section on a sale).
         A sale saved without a number gets the next one from the company's invoice prefix (if one is set).
         """
         inv = self.preview_invoice(kind, party_id, lines, pos=opts.get("pos"), round_off=opts.get("round_off"))
+        self.preview_invoice_tds(kind, party_id, inv, opts.get("tax_section"), vdate)
         terms = self._invoice_terms(party_id, parse_date(vdate), opts, kind)
         self._check_lock(parse_date(vdate))
         self._check_stock_for(kind, inv, parse_date(vdate))
@@ -770,6 +815,10 @@ class Books:
         kind = row["kind"]
         inv = self.preview_invoice(kind, party_id, lines, pos=opts.get("pos"), round_off=opts.get("round_off"))
         iso = parse_date(vdate)
+        if "tax_section" not in opts:                    # editing keeps the section unless told otherwise
+            cur = self.conn.execute("SELECT section_id FROM invoice_tds WHERE voucher_id=?", (voucher_id,)).fetchone()
+            opts["tax_section"] = cur["section_id"] if cur else None
+        self.preview_invoice_tds(kind, party_id, inv, opts.get("tax_section"), iso, exclude_voucher=voucher_id)
         self._check_lock(iso, self.conn.execute("SELECT date FROM vouchers WHERE id=?", (voucher_id,)).fetchone()["date"])
         if "order_id" not in opts:                       # editing keeps the order link unless told otherwise
             opts["order_id"] = self.conn.execute("SELECT order_id FROM invoices WHERE voucher_id=?", (voucher_id,)).fetchone()[0]
@@ -783,6 +832,7 @@ class Books:
             self.conn.executemany("INSERT INTO entries(voucher_id, ledger_id, amount) VALUES (?,?,?)",
                                   [(voucher_id, lid, a) for lid, a in signed])
             self.conn.execute("DELETE FROM invoice_lines WHERE voucher_id=?", (voucher_id,))
+            self.conn.execute("DELETE FROM invoice_tds WHERE voucher_id=?", (voucher_id,))
             self.conn.execute("DELETE FROM invoices WHERE voucher_id=?", (voucher_id,))
             self._write_invoice_rows(voucher_id, kind, party_id, inv, terms)
             self.conn.commit()
@@ -1217,13 +1267,14 @@ class Books:
                     opening -= plan["profit"]
                 row = nc.execute("SELECT id FROM ledgers WHERE name=?", (l["name"],)).fetchone()
                 if row:
-                    nc.execute("UPDATE ledgers SET opening=?, gstin=?, state=?, credit_days=? WHERE id=?",
-                               (opening, l["gstin"], l["state"], l["credit_days"], row["id"]))
+                    nc.execute("UPDATE ledgers SET opening=?, gstin=?, state=?, credit_days=?, pan=? WHERE id=?",
+                               (opening, l["gstin"], l["state"], l["credit_days"], l["pan"], row["id"]))
                     ids[l["id"]] = row["id"]
                 else:
                     ids[l["id"]] = nc.execute(
-                        "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days) VALUES (?,?,?,?,?,?)",
-                        (l["name"], new.group_id(l["group_name"]), opening, l["gstin"], l["state"], l["credit_days"])).lastrowid
+                        "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days, pan) VALUES (?,?,?,?,?,?,?)",
+                        (l["name"], new.group_id(l["group_name"]), opening, l["gstin"], l["state"], l["credit_days"],
+                         l["pan"])).lastrowid
             row = nc.execute("SELECT id, opening FROM ledgers WHERE name=?", (retained,)).fetchone()
             if row:
                 if not any(l["name"] == retained for l in self.ledgers()):
@@ -1231,6 +1282,15 @@ class Books:
             else:
                 nc.execute("INSERT INTO ledgers(name, group_id, opening) VALUES (?,?,?)",
                            (retained, new.group_id("Reserves & Surplus"), -plan["profit"]))
+            # TDS / TCS sections (as edited) and each party's default section carry over by code
+            for s in self.conn.execute("SELECT * FROM tax_sections"):
+                nc.execute("DELETE FROM tax_sections WHERE code=?", (s["code"],))
+                nc.execute("INSERT INTO tax_sections(kind, code, name, rate, rate_nopan, th_single, th_annual, on_total, on_excess, active)"
+                           " VALUES (?,?,?,?,?,?,?,?,?,?)", (s["kind"], s["code"], s["name"], s["rate"], s["rate_nopan"],
+                                                             s["th_single"], s["th_annual"], s["on_total"], s["on_excess"], s["active"]))
+            for l in self.conn.execute("SELECT l.name, s.code FROM ledgers l JOIN tax_sections s ON s.id=l.tax_section_id"):
+                nc.execute("UPDATE ledgers SET tax_section_id=(SELECT id FROM tax_sections WHERE code=?) WHERE name=?",
+                           (l["code"], l["name"]))
             positions = {p[0]["id"]: p for p in reports.stock_positions(self, iso)}
             item_map = {}
             for it in self.stock_items():

@@ -65,6 +65,7 @@ def _collect(b: Books, voucher_id: int):
            WHERE l.voucher_id=? ORDER BY l.id""", (voucher_id,)).fetchall()
     inv = dict(inv)
     inv["order_no"] = ""
+    inv["tds"] = b._voucher_tds(voucher_id)
     if inv["order_id"]:
         from .orders import order_no
         o = b.conn.execute("SELECT kind, number FROM orders WHERE id=?", (inv["order_id"],)).fetchone()
@@ -84,6 +85,14 @@ def _terms_lines(inv, party, co):
         if inv[key]:
             out.append((label, inv[key]))
     return out
+
+
+def _tax_source_rows(inv):
+    """TCS added to a sale (or TDS deducted on a purchase) and the amount actually payable."""
+    t = inv["tds"]
+    sign = 1 if t["kind"] == "TCS" else -1
+    label = f"{'Add: TCS' if sign > 0 else 'Less: TDS'} {t['code']} @ {t['rate']:g}%"
+    return [(label, fmt(t["amount"])), ("Amount payable (Rs.)", fmt(inv["total"] + sign * t["amount"]))]
 
 
 def _round_off_text(paise):
@@ -147,6 +156,8 @@ def invoice_html(b: Books, voucher_id: int) -> str:
         tot.append(("Round off", _round_off_text(inv["round_off"])))
     totals = "".join(f"<tr><td>{a}</td><td class='r'>{c}</td></tr>" for a, c in tot)
     totals += f"<tr class='grand'><td>TOTAL (Rs.)</td><td class='r'>{fmt(inv['total'])}</td></tr>"
+    if inv["tds"] and inv["tds"]["amount"]:
+        totals += "".join(f"<tr><td>{e(a)}</td><td class='r'>{c}</td></tr>" for a, c in _tax_source_rows(inv))
     extra = ""
     for head, text in (("Bank details", co["bank_details"]), ("Terms &amp; conditions", co["terms"]), ("Notes", v["narration"])):
         if text:
@@ -237,6 +248,8 @@ def invoice_pdf(b: Books, voucher_id: int) -> bytes:
     if inv["round_off"]:
         tot.append(["Round off", _round_off_text(inv["round_off"])])
     tot.append(["TOTAL (Rs.)", fmt(inv["total"])])
+    if inv["tds"] and inv["tds"]["amount"]:
+        tot += [list(r) for r in _tax_source_rows(inv)]
     tt = Table([[P(a, bold if a.startswith("TOTAL") else small), P(c, bold if a.startswith("TOTAL") else right)]
                 for a, c in tot], colWidths=[40 * mm, 32 * mm], hAlign="RIGHT")
     tt.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, colors.black),

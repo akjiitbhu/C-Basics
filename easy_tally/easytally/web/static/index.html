@@ -167,9 +167,10 @@ function pvClose(){$("#pv").style.display="none";$("#pv").innerHTML="";document.
 const pvEsc=e=>{if(e.key==="Escape")pvClose()};
 
 /* ---------- masters ---------- */
-let LEDIT=null, LDATA=[];
+let LEDIT=null, LDATA=[], TS=[];
+const tsOpts=(kind,sel)=>`<option value="">None</option>`+TS.filter(t=>(t.active||String(t.id)===String(sel))&&(!kind||t.kind===kind)).map(t=>`<option value="${t.id}"${String(t.id)===String(sel)?" selected":""}>${esc(t.code)} (${t.kind} ${t.rate}%)</option>`).join("");
 async function masters(){
-  const [L,I]=await Promise.all([api("/api/ledgers"),api("/api/items")]);LDATA=L;
+  const [L,I,TS0]=await Promise.all([api("/api/ledgers"),api("/api/items"),api("/api/taxsections")]);LDATA=L;TS=TS0;
   const W=can("write");
   $("#main").innerHTML=`<div class="two">
   <div class="card"><h3>Ledgers</h3>
@@ -178,9 +179,11 @@ async function masters(){
    <div><label>Opening balance</label><input id="lo" value="0" inputmode="decimal"></div>
    <div><label>Dr / Cr</label><select id="ls"><option>Dr</option><option>Cr</option></select></div>
    <div><label>GSTIN</label><input id="lt"></div><div><label>State (GST)</label><select id="lst">${stateOpts("")}</select></div>
-   <div><label>Credit days <span class="muted">(parties)</span></label><input id="lcd" value="0" inputmode="numeric" title="Default payment terms: invoices get a due date this many days after the invoice date"></div></div>
+   <div><label>Credit days <span class="muted">(parties)</span></label><input id="lcd" value="0" inputmode="numeric" title="Default payment terms: invoices get a due date this many days after the invoice date"></div>
+   <div><label>PAN <span class="muted">(needed for TDS / TCS)</span></label><input id="lpan" maxlength="10" placeholder="ABCDE1234F" style="text-transform:uppercase"></div>
+   <div><label>Usual TDS / TCS section</label><select id="lts">${tsOpts("")}</select></div></div>
    <div class="row"><button class="b p" id="lbtn" onclick="addLedger()">Add ledger</button><button class="b" id="lcancel" style="display:none" onclick="masters()">Cancel edit</button></div><br>`:""}
-   ${table(["Name","Group","Opening","GSTIN","Credit days",""],L.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.group)}</td><td class="n">${esc(l.opening)}</td><td>${esc(l.gstin)}</td><td class="n">${l.credit_days||""}</td><td>${W?`<button class="b" onclick="editLedger(${l.id})">Edit</button> `:""}${delBtn("delLedger",l.id)}</td></tr>`),[2,4])}</div>
+   ${table(["Name","Group","Opening","GSTIN","PAN","Credit days",""],L.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.group)}</td><td class="n">${esc(l.opening)}</td><td>${esc(l.gstin)}</td><td>${esc(l.pan)}</td><td class="n">${l.credit_days||""}</td><td>${W?`<button class="b" onclick="editLedger(${l.id})">Edit</button> `:""}${delBtn("delLedger",l.id)}</td></tr>`),[2,5])}</div>
   <div class="card"><h3>Stock items and services</h3>
    ${W?`<div class="grid"><div><label>Item name</label><input id="in"></div><div><label>Unit</label><input id="iu" value="Nos"></div>
    <div><label>HSN / SAC</label><input id="ih"></div><div><label>GST %</label><select id="ir">${sopts(META.gst_rates.map(String),"18")}</select></div>
@@ -193,16 +196,30 @@ async function masters(){
 // Editing a ledger re-uses the add form: name, GSTIN, state and credit days can change; group and opening balance cannot.
 function editLedger(id){
   const l=LDATA.find(x=>x.id===id);if(!l)return;LEDIT=id;
-  $("#ln").value=l.name;$("#lt").value=l.gstin;$("#lst").value=l.state;$("#lcd").value=l.credit_days||0;
+  $("#ln").value=l.name;$("#lt").value=l.gstin;$("#lst").value=l.state;$("#lcd").value=l.credit_days||0;$("#lpan").value=l.pan||"";$("#lts").value=String(l.tax_section_id||"");
   $("#lg").value=l.group;["lg","lo","ls"].forEach(k=>$("#"+k).disabled=true);
   $("#lbtn").textContent="Update ledger";$("#lbtn").onclick=saveLedger;$("#lcancel").style.display="";window.scrollTo(0,0);
 }
-const saveLedger=guard(async()=>{await api("/api/ledgers/update",{id:LEDIT,name:$("#ln").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value});LEDIT=null;toast("Ledger updated");masters()});
-const addLedger=guard(async()=>{await api("/api/ledgers",{name:$("#ln").value,group:$("#lg").value,opening:$("#lo").value,side:$("#ls").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value});toast("Ledger added");masters()});
+const saveLedger=guard(async()=>{await api("/api/ledgers/update",{id:LEDIT,name:$("#ln").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value,pan:$("#lpan").value,tax_section_id:$("#lts").value});LEDIT=null;toast("Ledger updated");masters()});
+const addLedger=guard(async()=>{await api("/api/ledgers",{name:$("#ln").value,group:$("#lg").value,opening:$("#lo").value,side:$("#ls").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value,pan:$("#lpan").value,tax_section_id:$("#lts").value});toast("Ledger added");masters()});
 const delLedger=guard(async id=>{await api("/api/ledgers/delete",{id});masters()});
 const addItem=guard(async()=>{await api("/api/items",{name:$("#in").value,unit:$("#iu").value,hsn:$("#ih").value,gst_rate:$("#ir").value,opening_qty:$("#iq").value,opening_value:$("#iv").value,is_service:$("#isv").checked,reorder_level:$("#irl").value});toast("Item added");masters()});
 const setItemRate=guard(async(id,r)=>{await api("/api/items/update",{id,gst_rate:r});toast(`GST rate set to ${r}% for new invoices (saved invoices keep theirs)`);masters()});
 const setReorder=guard(async(id,v)=>{await api("/api/items/update",{id,reorder_level:v||"0"});toast("Reorder level saved");masters()});
+let TSEDIT=null;
+function tsEdit(id){
+  const t=TS.find(x=>x.id===id);if(!t)return;TSEDIT=id;
+  $("#tk").value=t.kind;$("#tc").value=t.code;$("#tn").value=t.name;$("#tr").value=t.rate;$("#tp").value=t.rate_nopan;
+  $("#t1").value=t.th_single;$("#t2").value=t.th_annual;$("#tt").checked=t.on_total;$("#te").checked=t.on_excess;$("#ta").checked=t.active;
+  $("#tc").scrollIntoView();
+}
+function tsClear(){TSEDIT=null;["tc","tn","tr","tp","t1","t2"].forEach(k=>$("#"+k).value="");$("#tt").checked=false;$("#te").checked=false;$("#ta").checked=true}
+const tsSave=guard(async()=>{
+  await api("/api/taxsections",{id:TSEDIT||undefined,kind:$("#tk").value,code:$("#tc").value,name:$("#tn").value,rate:$("#tr").value,
+    rate_nopan:$("#tp").value,th_single:$("#t1").value,th_annual:$("#t2").value,on_total:$("#tt").checked,on_excess:$("#te").checked,active:$("#ta").checked});
+  TSEDIT=null;toast("Section saved");admin();
+});
+const tsDel=guard(async id=>{if(confirm("Delete this section?")){await api("/api/taxsections/delete",{id});admin()}});
 const delItem=guard(async id=>{await api("/api/items/delete",{id});masters()});
 
 /* ---------- cash limits ---------- */
@@ -287,16 +304,17 @@ const vDel=guard(async id=>{if(confirm("Delete this voucher?")){await api("/api/
 let IL=[], ITEMS=[], PARTIES=[], IEDIT=null, GODS=[];
 const IDEF={ship_to:"",vehicle_no:"",transporter:"",lr_no:""};
 async function invoices(){
-  const [R,L,I,G]=await Promise.all([api("/api/invoices"),api("/api/ledgers"),api("/api/items"),api("/api/godowns")]);
-  GODS=G;ITEMS=I;PARTIES=L.filter(l=>l.group==="Sundry Debtors"||l.group==="Sundry Creditors");
+  const [R,L,I,G,TS1]=await Promise.all([api("/api/invoices"),api("/api/ledgers"),api("/api/items"),api("/api/godowns"),api("/api/taxsections")]);
+  GODS=G;TS=TS1;ITEMS=I;PARTIES=L.filter(l=>l.group==="Sundry Debtors"||l.group==="Sundry Creditors");
   const W=can("write"),D=ODRAFT&&!IEDIT?ODRAFT:null;
   if(D)IL=D.lines.map(l=>({item_id:String(l.item_id),qty:l.qty,rate:l.rate,gst_rate:(ITEMS.find(x=>x.id===l.item_id)||{gst_rate:18}).gst_rate,disc_pct:l.disc_pct,disc_amt:"",godown_id:"",batch_no:"",expiry:""}));
   $("#main").innerHTML=`${W?`<div class="card"><h3>${IEDIT?"Edit document":"New Tax Invoice (GST sale) / note"}</h3>
    ${D?`<p class="muted" style="margin:0 0 8px">Raised from <b>${esc(D.number)}</b>: the quantities still to be billed are filled in. Change them if you are billing part of the order. <button class="b" onclick="ODRAFT=null;IL=[];invoices()">Not from this order</button></p>`:""}
-   <div class="grid"><div><label>Type</label><select id="ik" onchange="iPrev()" ${IEDIT?"disabled":""}>${opts(META.invoice_kinds.map(k=>({k,t:KIND_LABEL[k]||k})),"k","t",D?D.kind:"Sales")}</select></div>
-   <div><label>Date</label><input type="date" id="id" value="${today()}"></div>
+   <div class="grid"><div><label>Type</label><select id="ik" onchange="iTax(true);iPrev()" ${IEDIT?"disabled":""}>${opts(META.invoice_kinds.map(k=>({k,t:KIND_LABEL[k]||k})),"k","t",D?D.kind:"Sales")}</select></div>
+   <div><label>Date</label><input type="date" id="id" value="${today()}" onchange="iPrev()"></div>
    <div style="grid-column:span 2"><label>Party (debtor / creditor)</label><select id="ip" onchange="iParty()">${opts(PARTIES,"id","name",D?D.party_id:"","Select party…")}</select></div>
-   <div><label>Document no. <span class="muted">(blank = automatic)</span></label><input id="ir"></div></div>
+   <div><label>Document no. <span class="muted">(blank = automatic)</span></label><input id="ir"></div>
+   <div id="itsw" style="display:none"><label id="itsl">TDS section</label><select id="its" onchange="iPrev()"></select></div></div>
    <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Item / service</label><select id="ii" onchange="iItem()">${opts(I,"id","name","","Select item…")}</select></div>
    <div><label>Qty</label><input id="iqq" value="1"></div><div><label>Rate</label><input id="irt" inputmode="decimal"></div>
    <div><label>Discount %</label><input id="idp" inputmode="decimal" placeholder="0" oninput="if(this.value)$('#ida').value=''"></div>
@@ -315,16 +333,25 @@ async function invoices(){
     <div><label>Transporter</label><input id="itr"></div><div><label>Vehicle no.</label><input id="ivn"></div><div><label>LR / GR no.</label><input id="ilr"></div></div></details>
    <div class="row"><button class="b p" onclick="iSave()">${IEDIT?"Update":"Save"}</button><button class="b" onclick="IEDIT=null;IL=[];invoices()">${IEDIT?"Cancel edit":"Clear"}</button><span id="itot" class="tot"></span></div></div>`:""}
   <div class="card"><h3>Recent documents</h3>${table(["Date","Type","No.","Ref","Party","Taxable","CGST","SGST","IGST","Total","Due",""],R.map(r=>`<tr><td>${r.date}</td><td>${KIND_LABEL[r.kind]||r.kind}</td><td>${r.number}</td><td>${esc(r.ref)}</td><td>${esc(r.party)}</td><td class="n">${r.taxable}</td><td class="n">${r.cgst}</td><td class="n">${r.sgst}</td><td class="n">${r.igst}</td><td class="n">${r.total}</td><td>${r.due_date}</td><td><button class="b" onclick="invPreview(${r.id})">Preview / Print</button> ${W?`<button class="b" onclick="iEdit(${r.id})">Edit</button>`:""} ${delBtn("iDel",r.id)}</td></tr>`),[5,6,7,8,9])}</div>`;
-  if(W)iPrev();
+  if(W){iTax(!IEDIT);iPrev()}
 }
 // Choosing an item fills the GST % with that item's rate; change it here for just this line if needed.
 function iItem(){
   const it=ITEMS.find(x=>String(x.id)===$("#ii").value),g=$("#ig");if(!g)return;
   g.innerHTML=rateOpts(it?it.gst_rate:18);
 }
+// TDS applies to purchases, TCS to sales; the picker appears for those two and starts with the party's usual section.
+function iTax(useParty){
+  const k=$("#ik").value,kind=k==="Purchase"?"TDS":k==="Sales"?"TCS":"",w=$("#itsw");if(!w)return;
+  w.style.display=kind?"":"none";if(!kind){$("#its").innerHTML="";return}
+  $("#itsl").textContent=kind==="TDS"?"TDS to deduct (section)":"TCS to collect (section)";
+  const p=PARTIES.find(x=>String(x.id)===$("#ip").value),cur=useParty?(p&&p.tax_section_id):$("#its").value;
+  $("#its").innerHTML=tsOpts(kind,cur);
+}
 function iParty(){
   const p=PARTIES.find(x=>String(x.id)===$("#ip").value),h=$("#icdh");
   if(h)h.textContent=p&&p.credit_days?`(party default: ${p.credit_days})`:"";
+  iTax(!IEDIT);
   iPrev();
 }
 function iAdd(){
@@ -339,18 +366,20 @@ function iAdd(){
 function iOpts(){
   const ro=$("#iro").value;
   return {pos:$("#ipos").value,credit_days:$("#icd").value,round_off:ro===""?null:ro==="1",
-          ship_to:$("#ist").value,transporter:$("#itr").value,vehicle_no:$("#ivn").value,lr_no:$("#ilr").value};
+          ship_to:$("#ist").value,transporter:$("#itr").value,vehicle_no:$("#ivn").value,lr_no:$("#ilr").value,
+          tax_section:$("#its")?$("#its").value:""};
 }
 const discText=l=>!l.disc_pct&&!l.disc_amt?"":(l.disc_pct?`${l.disc_pct}%`:"₹"+l.disc_amt);
 const iPrev=guard(async()=>{
   const el=$("#ilines");if(!el)return;
   if(!IL.length||!$("#ip").value){el.innerHTML="";$("#itot").textContent=IL.length?"Select a party to see GST":"";return}
-  const p=await api("/api/invoices/preview",{kind:$("#ik").value,party_id:$("#ip").value,lines:IL,...iOpts()});
+  const p=await api("/api/invoices/preview",{kind:$("#ik").value,party_id:$("#ip").value,lines:IL,date:$("#id").value,id:IEDIT||undefined,...iOpts()});
   const hasD=p.lines.some(l=>l.discount!=="0.00");
   const stockTxt=l=>[GODS.length>1&&l.godown_id&&l.godown_id!==String(GODS[0].id)?(GODS.find(g=>String(g.id)===String(l.godown_id))||{}).name:"",l.batch_no?"batch "+l.batch_no:"",l.expiry?"exp "+l.expiry.split("-").reverse().join("-"):""].filter(Boolean).join(", ");
   const hasS=IL.some(l=>stockTxt(l));
   el.innerHTML=table(["Item","Qty","Rate",...(hasD?["Discount"]:[]),"GST %","Taxable","CGST","SGST","IGST",...(hasS?["Stock"]:[]),""],p.lines.map((l,i)=>`<tr><td>${esc(ITEMS.find(x=>String(x.id)===String(l.item_id)).name)}</td><td class="n">${l.qty}</td><td class="n">${l.rate}</td>${hasD?`<td class="n">${l.discount==="0.00"?"":l.discount+(IL[i].disc_pct?` (${IL[i].disc_pct}%)`:"")}</td>`:""}<td><select style="width:auto" onchange="IL[${i}].gst_rate=this.value;iPrev()">${rateOpts(l.gst_rate)}</select></td><td class="n">${l.taxable}</td><td class="n">${l.cgst}</td><td class="n">${l.sgst}</td><td class="n">${l.igst}</td>${hasS?`<td class="muted">${esc(stockTxt(IL[i]))}</td>`:""}<td><button class="b d" onclick="IL.splice(${i},1);iPrev()">Remove</button></td></tr>`),hasD?[1,2,3,5,6,7,8]:[1,2,4,5,6,7]);
-  $("#itot").textContent=`Taxable ${p.taxable}  CGST ${p.cgst}  SGST ${p.sgst}  IGST ${p.igst}`+(p.round_off!=="0.00"?`  Round off ${p.round_off}`:"")+`  TOTAL ${p.total}  (${p.intra_state?"intra-state":"inter-state"})`;
+  const tx=p.tds?`  ${p.tds.kind==="TDS"?"Less TDS":"Add TCS"} ${p.tds.code} @ ${p.tds.rate}% = ${p.tds.amount}  ${p.tds.kind==="TDS"?"NET PAYABLE":"AMOUNT PAYABLE"} ${p.tds.payable}`+(p.tds.pan_missing?"  ⚠ party PAN missing: higher rate applied":""):"";
+  $("#itot").textContent=`Taxable ${p.taxable}  CGST ${p.cgst}  SGST ${p.sgst}  IGST ${p.igst}`+(p.round_off!=="0.00"?`  Round off ${p.round_off}`:"")+`  TOTAL ${p.total}  (${p.intra_state?"intra-state":"inter-state"})`+tx;
 });
 const iEdit=guard(async id=>{
   const v=await api("/api/voucher?id="+id);if(!v.invoice)throw new Error("Not an invoice");
@@ -358,6 +387,7 @@ const iEdit=guard(async id=>{
   IEDIT=id;IL=inv.lines.map(l=>({item_id:String(l.item_id),qty:l.qty,rate:l.rate,gst_rate:l.gst_rate,disc_pct:l.disc_pct||"",disc_amt:l.disc_amt||"",godown_id:l.godown_id?String(l.godown_id):"",batch_no:l.batch_no||"",expiry:l.expiry||""}));
   TAB="invoices";await start();
   $("#ik").value=inv.kind;$("#id").value=v.date;$("#ip").value=String(inv.party_id);$("#ir").value=v.ref;
+  iTax(false);$("#its").value=inv.tds?String(inv.tds.section_id):"";
   $("#icd").value=inv.credit_days||"";$("#ipos").value=inv.pos||"";$("#iro").value=inv.round_off?"1":"";
   $("#ist").value=inv.ship_to;$("#itr").value=inv.transporter;$("#ivn").value=inv.vehicle_no;$("#ilr").value=inv.lr_no;
   if(inv.ship_to||inv.transporter||inv.vehicle_no||inv.lr_no||inv.pos)$("#iopt").open=true;
@@ -801,7 +831,7 @@ const addOpenBatch=guard(async()=>{await api("/api/stock/opening_batch",{item_id
 
 /* ---------- admin ---------- */
 async function admin(){
-  const [S,U,A]=await Promise.all([api("/api/settings"),api("/api/users"),api("/api/audit")]);
+  const [S,U,A,TS2]=await Promise.all([api("/api/settings"),api("/api/users"),api("/api/audit"),api("/api/taxsections")]);TS=TS2;
   const f=(id,label,v,span)=>`<div${span?` style="grid-column:span ${span}"`:""}><label>${label}</label><input id="${id}" value="${esc(v)}"></div>`;
   $("#main").innerHTML=`<div class="card"><h3>Company details <span class="muted">(printed on invoices, used in GST returns)</span></h3>
    <div class="grid">${f("sn","Company name",S.name,2)}${f("sa","Address",S.address,2)}${f("sp","Phone",S.phone)}${f("se","Email",S.email)}
@@ -819,6 +849,15 @@ async function admin(){
    <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Bank details for invoices</label><textarea id="sb">${esc(S.bank_details)}</textarea></div>
    <div style="grid-column:span 2"><label>Terms &amp; conditions</label><textarea id="st">${esc(S.terms)}</textarea></div></div>
    <div class="row"><button class="b p" onclick="saveSettings()">Save details</button></div></div>
+  <div class="card"><h3>TDS / TCS sections</h3>
+   <p class="muted" style="margin-top:0">The starting list below is only a convenience: rates and limits change, so <b>check each one with your tax adviser</b> and edit it here. On a purchase invoice choose a TDS section; on a sale choose a TCS section. Limits are counted per party per financial year.</p>
+   <div class="grid"><div><label>Type</label><select id="tk"><option>TDS</option><option>TCS</option></select></div>${f("tc","Section code (short, unique)","")}${f("tn","Description","",2)}
+   ${f("tr","Rate %","")}${f("tp","Rate % with no PAN","")}${f("t1","Single-bill limit ₹ (0 = none)","")}${f("t2","Annual limit ₹ (0 = none)","")}
+   <div style="grid-column:span 2"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="tt" style="width:auto"> Work on the invoice total (with GST) instead of the taxable value</label>
+   <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="te" style="width:auto"> Tax only the part above the annual limit</label>
+   <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="ta" style="width:auto" checked> Active</label></div></div>
+   <div class="row"><button class="b p" onclick="tsSave()">Save section</button><button class="b" onclick="tsClear()">New / clear</button></div><br>
+   ${table(["Type","Code","Description","Rate %","No PAN %","Single ₹","Annual ₹","Basis",""],TS.map(t=>`<tr><td>${t.kind}</td><td>${esc(t.code)}</td><td>${esc(t.name)}${t.active?"":` <span class="muted">(off)</span>`}</td><td class="n">${t.rate}</td><td class="n">${t.rate_nopan}</td><td class="n">${t.th_single}</td><td class="n">${t.th_annual}</td><td>${t.on_excess?"excess over limit":t.on_total?"total":"taxable"}</td><td><button class="b" onclick="tsEdit(${t.id})">Edit</button> <button class="b d" onclick="tsDel(${t.id})">Delete</button></td></tr>`),[3,4,5,6])}</div>
   <div class="card"><h3>Financial year</h3>
    <p class="muted" style="margin-top:0">At year end, <b>close the year</b>: a new company file for the next year is created with every balance, the stock, masters and settings carried forward, and the year's profit moved to <i>Profit &amp; Loss A/c (b/f)</i>. This company is kept as the record of the old year and is locked so nothing changes behind the closing figures.</p>
    <div class="grid"><div><label>Year ends on</label><input type="date" id="fye" value="${fyEnd()}"></div>

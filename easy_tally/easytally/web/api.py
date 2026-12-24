@@ -11,7 +11,7 @@ import tempfile
 import threading
 from calendar import monthrange
 
-from .. import auth, backup, db, gst_returns, orders, reports, tally_xml
+from .. import auth, backup, db, gst_returns, orders, reports, tally_xml, tds
 from ..accounting import INVOICE_KINDS, Books, CashLimitError, display_date, parse_date
 from ..bank_import import StatementError, check_consistency, parse_statement_ex
 from ..gst import GST_RATES, STATES
@@ -239,18 +239,19 @@ class Api:
     def ledgers(self, q, body, raw):
         return [{"id": l["id"], "name": l["name"], "group": l["group_name"],
                  "opening": fmt_dr_cr(l["opening"]), "gstin": l["gstin"], "state": l["state"],
-                "credit_days": l["credit_days"]}
+                "credit_days": l["credit_days"], "pan": l["pan"], "tax_section_id": l["tax_section_id"] or ""}
                 for l in self._b().ledgers(q.get("group"))]
 
     def ledger_add(self, q, body, raw):
         i = self._b().add_ledger(body.get("name", ""), body.get("group", ""), body.get("opening") or "0",
                                  body.get("side", "Dr"), body.get("gstin", ""), body.get("state", ""),
-                                 body.get("credit_days") or 0)
+                                 body.get("credit_days") or 0, body.get("pan", ""), body.get("tax_section_id"))
         return {"id": i}
 
     def ledger_update(self, q, body, raw):
+        kw = {"tax_section_id": body["tax_section_id"]} if "tax_section_id" in body else {}
         self._b().update_ledger(_int(body.get("id")), body.get("name"), body.get("gstin"), body.get("state"),
-                                body.get("credit_days"))
+                                body.get("credit_days"), body.get("pan"), **kw)
         return {"ok": True}
 
     def ledger_delete(self, q, body, raw):
@@ -338,14 +339,24 @@ class Api:
              "vehicle_no": body.get("vehicle_no"), "transporter": body.get("transporter"), "lr_no": body.get("lr_no")}
         if "order_id" in body:                       # absent on an edit = keep the existing link
             o["order_id"] = body.get("order_id")
+        if "tax_section" in body:                    # likewise for the TDS / TCS section
+            o["tax_section"] = body.get("tax_section")
         return o
 
     def invoice_preview(self, q, body, raw):
         b = self._b()
         o = self._inv_opts(body)
-        inv = b.preview_invoice(body.get("kind"), _int(body.get("party_id"), "party"), self._inv_lines(body),
-                                pos=o["pos"], round_off=o["round_off"])
-        return {"intra_state": inv["intra_state"], "pos": inv["pos"],
+        party = _int(body.get("party_id"), "party")
+        inv = b.preview_invoice(body.get("kind"), party, self._inv_lines(body), pos=o["pos"], round_off=o["round_off"])
+        t = None
+        if o.get("tax_section") not in (None, ""):
+            b.preview_invoice_tds(body.get("kind"), party, inv, o["tax_section"], body.get("date") or None,
+                                  exclude_voucher=body.get("id"))
+            t = inv["tds"]
+            t = {"code": t["code"], "kind": t["kind"], "rate": f"{t['rate']:g}", "base": fmt(t["base"]), "amount": fmt(t["amount"]),
+                 "pan_missing": t["pan_missing"],
+                 "payable": fmt(inv["total"] + (t["amount"] if t["kind"] == "TCS" else -t["amount"]))}
+        return {"intra_state": inv["intra_state"], "pos": inv["pos"], "tds": t,
                 "lines": [{"item_id": l["item_id"], "qty": f"{l['qty']:g}", "rate": fmt(l["rate"]),
                            "gst_rate": l["gst_rate"], "gross": fmt(l["gross"]), "discount": fmt(l["discount"]),
                            "taxable": fmt(l["taxable"]), "cgst": fmt(l["cgst"]),
@@ -386,6 +397,25 @@ class Api:
         data = invoice_pdf(b, vid)
         name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (v["ref"] or f"{v['number']}"))
         return ("application/pdf", data, f"invoice_{name}.pdf")
+
+    # ---- TDS / TCS sections ------------------------------------------------------
+    def tax_sections(self, q, body, raw):
+        return [{"id": s["id"], "kind": s["kind"], "code": s["code"], "name": s["name"], "rate": f"{s['rate']:g}",
+                 "rate_nopan": f"{s['rate_nopan']:g}", "th_single": fmt(s["th_single"]).replace(",", "") if s["th_single"] else "",
+                 "th_annual": fmt(s["th_annual"]).replace(",", "") if s["th_annual"] else "",
+                 "on_total": bool(s["on_total"]), "on_excess": bool(s["on_excess"]), "active": bool(s["active"])}
+                for s in tds.sections(self._b())]
+
+    def tax_section_save(self, q, body, raw):
+        sid = body.get("id")
+        return {"id": tds.save_section(self._b(), body.get("kind"), body.get("code"), body.get("name"), body.get("rate"),
+                                       body.get("rate_nopan"), body.get("th_single") or "0", body.get("th_annual") or "0",
+                                       bool(body.get("on_total")), bool(body.get("on_excess")),
+                                       body.get("active", True) is not False, _int(sid) if sid else None)}
+
+    def tax_section_delete(self, q, body, raw):
+        tds.delete_section(self._b(), _int(body.get("id")))
+        return {"ok": True}
 
     # ---- orders: Sales / Purchase Orders, Delivery / Receipt Notes -------------
     @staticmethod
@@ -767,6 +797,8 @@ ROUTES = {
     ("POST", "/api/invoices/preview"): (Api.invoice_preview, "read"), ("GET", "/api/invoice.pdf"): (Api.invoice_pdf, "read"),
     ("GET", "/api/invoice.html"): (Api.invoice_html, "read"),
     ("GET", "/api/year/preview"): (Api.year_preview, "admin"), ("POST", "/api/year/close"): (Api.year_close, "admin"),
+    ("GET", "/api/taxsections"): (Api.tax_sections, "read"), ("POST", "/api/taxsections"): (Api.tax_section_save, "admin"),
+    ("POST", "/api/taxsections/delete"): (Api.tax_section_delete, "admin"),
     ("GET", "/api/orders"): (Api.orders_list, "read"), ("GET", "/api/orders/get"): (Api.order_get, "read"),
     ("GET", "/api/orders/draft"): (Api.order_draft, "read"), ("POST", "/api/orders"): (Api.order_add, "write"),
     ("POST", "/api/orders/update"): (Api.order_update, "write"), ("POST", "/api/orders/close"): (Api.order_close, "write"),
@@ -801,6 +833,7 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
+    "/api/taxsections": "TDS / TCS section saved", "/api/taxsections/delete": "TDS / TCS section deleted",
     "/api/orders": "Order added", "/api/orders/update": "Order edited", "/api/orders/close": "Order closed or reopened",
     "/api/orders/delete": "Order deleted", "/api/orders/note": "Delivery / receipt note added",
     "/api/orders/note/delete": "Delivery / receipt note deleted",
