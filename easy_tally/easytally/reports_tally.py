@@ -224,22 +224,30 @@ def stock_ledger(b: Books, item_id: int, start: str, end: str) -> Report:
         raise ValueError("Choose an item for the Stock Ledger.")
     r = Report(f"Stock Ledger: {item['name']}  {display_date(start)} to {display_date(end)}",
                ["Date", "Type", "Particulars", "Inward", "Outward", "Balance", "Rate", "Value"])
-    sql = """SELECT v.id, v.date, v.number, v.ref, i.kind, i.party_id, l.qty, l.rate, l.taxable, p.name
-             FROM invoice_lines l JOIN invoices i ON i.voucher_id = l.voucher_id JOIN vouchers v ON v.id = i.voucher_id
-             JOIN ledgers p ON p.id = i.party_id WHERE l.item_id = ? AND v.date {cond} ORDER BY v.date, v.id, l.id"""
-    bal = item["opening_qty"]
-    for x in b.conn.execute(sql.format(cond="< ?"), (item_id, start)):
-        bal += x["qty"] if x["kind"] in INWARD else -x["qty"]
+    # (date, order, row) events from invoices and from stock-journal adjustments, in date order
+    events = []
+    for x in b.conn.execute(
+            """SELECT v.id, v.date, i.kind, i.party_id, l.qty, l.rate, l.taxable, p.name
+               FROM invoice_lines l JOIN invoices i ON i.voucher_id = l.voucher_id JOIN vouchers v ON v.id = i.voucher_id
+               JOIN ledgers p ON p.id = i.party_id WHERE l.item_id = ? ORDER BY v.date, v.id, l.id""", (item_id,)):
+        sign = 1 if x["kind"] in INWARD else -1
+        events.append((x["date"], 0, x["id"], x["kind"], x["name"], sign * x["qty"], x["rate"], x["taxable"], x["party_id"]))
+    for m in b.conn.execute("SELECT * FROM stock_moves WHERE item_id=? AND kind='Adjustment' ORDER BY date, id", (item_id,)):
+        events.append((m["date"], 1, m["id"], "Stock adjustment", m["narration"] or "Adjustment", m["qty"], "", "", None))
+    events.sort(key=lambda e: (e[0], e[1], e[2]))
+    bal = item["opening_qty"] + sum(e[5] for e in events if e[0] < start)
     r.rows.append(["", "", "Opening balance", "", "", _qty(bal), "", ""])
     inw = out = 0.0
-    for x in b.conn.execute(sql.format(cond="BETWEEN ? AND ?"), (item_id, start, end)):
-        is_in = x["kind"] in INWARD
-        inw += x["qty"] if is_in else 0
-        out += 0 if is_in else x["qty"]
-        bal += x["qty"] if is_in else -x["qty"]
-        r.rows.append([display_date(x["date"]), x["kind"], x["name"], _qty(x["qty"]) if is_in else "",
-                       "" if is_in else _qty(x["qty"]), _qty(bal), fmt(x["rate"]), fmt(x["taxable"])])
-        r.link(0, "voucher", x["id"]); r.link(1, "voucher", x["id"]); r.link(2, "ledger", x["party_id"])
+    for date_, order, ident, kind, who, q, rate, value, party in events:
+        if not start <= date_ <= end:
+            continue
+        inw += q if q > 0 else 0
+        out += -q if q < 0 else 0
+        bal += q
+        r.rows.append([display_date(date_), kind, who, _qty(q) if q > 0 else "", _qty(-q) if q < 0 else "", _qty(bal),
+                       fmt(rate) if rate != "" else "", fmt(value) if value != "" else ""])
+        if order == 0:
+            r.link(0, "voucher", ident); r.link(1, "voucher", ident); r.link(2, "ledger", party)
     r.rows.append(["", "", "Closing balance", _qty(inw), _qty(out), _qty(bal), "", ""])
     return r
 

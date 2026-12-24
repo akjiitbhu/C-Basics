@@ -59,7 +59,40 @@ CREATE TABLE IF NOT EXISTS stock_items (
     gst_rate INTEGER NOT NULL DEFAULT 18,
     opening_qty REAL NOT NULL DEFAULT 0,
     opening_value INTEGER NOT NULL DEFAULT 0,  -- paise
-    is_service INTEGER NOT NULL DEFAULT 0      -- services (freight, packing, labour...) carry GST but no stock
+    is_service INTEGER NOT NULL DEFAULT 0,     -- services (freight, packing, labour...) carry GST but no stock
+    reorder_level REAL NOT NULL DEFAULT 0      -- the Reorder Report lists the item at or below this quantity
+);
+
+-- Inventory depth: locations, batches, and the stock journal (transfers and adjustments).
+CREATE TABLE IF NOT EXISTS godowns (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS opening_godown (            -- opening stock held outside the Main Location
+    item_id INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+    godown_id INTEGER NOT NULL REFERENCES godowns(id),
+    qty REAL NOT NULL,
+    PRIMARY KEY (item_id, godown_id)
+);
+CREATE TABLE IF NOT EXISTS batch_opening (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+    batch_no TEXT NOT NULL,
+    expiry TEXT NOT NULL DEFAULT '',
+    qty REAL NOT NULL,
+    UNIQUE (item_id, batch_no)
+);
+CREATE TABLE IF NOT EXISTS stock_moves (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,                        -- 'Transfer' (godown to godown) | 'Adjustment' (quantity in or out)
+    number INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    item_id INTEGER NOT NULL REFERENCES stock_items(id),
+    qty REAL NOT NULL,                         -- transfers: positive; adjustments: signed (+ found, - lost)
+    godown_id INTEGER NOT NULL REFERENCES godowns(id),     -- from godown / the godown adjusted
+    to_godown_id INTEGER REFERENCES godowns(id),
+    batch_no TEXT NOT NULL DEFAULT '',
+    narration TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS invoices (
@@ -90,7 +123,10 @@ CREATE TABLE IF NOT EXISTS invoice_lines (
     taxable INTEGER NOT NULL,                  -- after discount
     cgst INTEGER NOT NULL, sgst INTEGER NOT NULL, igst INTEGER NOT NULL,
     discount INTEGER NOT NULL DEFAULT 0,       -- paise taken off qty x rate
-    disc_pct REAL                              -- the percentage typed, when the discount was given as a percentage
+    disc_pct REAL,                             -- the percentage typed, when the discount was given as a percentage
+    godown_id INTEGER REFERENCES godowns(id),  -- NULL = the Main Location
+    batch_no TEXT NOT NULL DEFAULT '',
+    expiry TEXT NOT NULL DEFAULT ''
 );
 
 -- Bank statement import: rows are staged here, reviewed, then posted as vouchers.
@@ -254,7 +290,7 @@ def connect(path) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def migrate(conn: sqlite3.Connection):
@@ -302,6 +338,12 @@ def migrate(conn: sqlite3.Connection):
     if version < 4:
         # v4: bank reconciliation. Everything entered before this existed is left unreconciled.
         _add_columns(conn, "entries", {"bank_date": "TEXT"})
+    if version < 5:
+        # v5: inventory depth. Tables come from the schema script; existing items and lines live in the Main Location.
+        _add_columns(conn, "stock_items", {"reorder_level": "REAL NOT NULL DEFAULT 0"})
+        _add_columns(conn, "invoice_lines", {"godown_id": "INTEGER", "batch_no": "TEXT NOT NULL DEFAULT ''",
+                                             "expiry": "TEXT NOT NULL DEFAULT ''"})
+    conn.execute("INSERT OR IGNORE INTO godowns(name) VALUES ('Main Location')")
     _ensure_groups(conn)
     _ensure_ledgers(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

@@ -63,7 +63,7 @@ def fy_start(today: date = None) -> str:
 VOUCHER_TYPES = ["Payment", "Receipt", "Journal", "Contra"]
 INVOICE_KINDS = ["Sales", "Purchase", "Credit Note", "Debit Note"]
 SETTING_KEYS = ["name", "address", "phone", "email", "state", "gstin", "pan", "bank_details", "terms",
-                "cash_payment_limit", "cash_receipt_limit", "cash_limit_mode", "round_invoices", "invoice_prefix", "lock_date"]
+                "cash_payment_limit", "cash_receipt_limit", "cash_limit_mode", "round_invoices", "invoice_prefix", "lock_date", "stock_check"]
 # Cash limits (India): Sec 40A(3) disallows cash payments above Rs 10,000 per person per day; Sec 269ST bars
 # receiving Rs 2,00,000 or more in cash per person per day. A limit is "exceeded" when the amount is GREATER
 # than it, so the receipt default is one paisa below 2 lakh. Both are editable; mode: warn | block | off.
@@ -160,6 +160,8 @@ class Books:
                     raise ValueError("Cash limits cannot be negative")
         if clean.get("cash_limit_mode") and clean["cash_limit_mode"] not in CASH_MODES:
             raise ValueError("Cash limit mode must be warn, block or off")
+        if clean.get("stock_check") not in (None, "", "off", "block"):
+            raise ValueError("stock_check must be off or block")
         if clean.get("lock_date"):
             clean["lock_date"] = parse_date(clean["lock_date"])
         if clean.get("round_invoices") not in (None, "", "0", "1"):
@@ -353,21 +355,31 @@ class Books:
         self.conn.commit()
 
     def add_stock_item(self, name, unit="Nos", hsn="", gst_rate=18, opening_qty=0, opening_value="0",
-                       is_service=False) -> int:
+                       is_service=False, reorder_level=0) -> int:
         name = name.strip()
         if not name:
             raise ValueError("Item name is required")
         rate = self._check_rate(gst_rate)
         try:
             cur = self.conn.execute(
-                "INSERT INTO stock_items(name, unit, hsn, gst_rate, opening_qty, opening_value, is_service) "
-                "VALUES (?,?,?,?,?,?,?)",
+                "INSERT INTO stock_items(name, unit, hsn, gst_rate, opening_qty, opening_value, is_service, reorder_level) "
+                "VALUES (?,?,?,?,?,?,?,?)",
                 (name, unit.strip() or "Nos", hsn.strip(), rate, 0.0 if is_service else float(opening_qty),
-                 0 if is_service else to_paise(opening_value), int(bool(is_service))))
+                 0 if is_service else to_paise(opening_value), int(bool(is_service)), self._reorder(reorder_level)))
         except sqlite3.IntegrityError:
             raise ValueError(f"Item '{name}' already exists")
         self.conn.commit()
         return cur.lastrowid
+
+    @staticmethod
+    def _reorder(value) -> float:
+        try:
+            level = float(value or 0)
+        except (TypeError, ValueError):
+            raise ValueError("Reorder level must be a number")
+        if level < 0:
+            raise ValueError("Reorder level cannot be negative")
+        return level
 
     @staticmethod
     def _check_rate(value) -> int:
@@ -379,7 +391,8 @@ class Books:
             raise ValueError(RATE_ERROR + " (the 12% and 28% slabs were withdrawn from 22 Sep 2025)")
         return rate
 
-    def update_stock_item(self, item_id, name=None, unit=None, hsn=None, gst_rate=None, is_service=None):
+    def update_stock_item(self, item_id, name=None, unit=None, hsn=None, gst_rate=None, is_service=None,
+                          reorder_level=None):
         """Change an item's details. A new GST rate applies to future invoices only; saved invoices keep theirs."""
         row = self.conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
         if not row:
@@ -388,12 +401,14 @@ class Books:
                "unit": ((unit if unit is not None else row["unit"]).strip() or "Nos"),
                "hsn": (hsn if hsn is not None else row["hsn"]).strip(),
                "gst_rate": row["gst_rate"] if gst_rate in (None, "") else self._check_rate(gst_rate),
-               "is_service": row["is_service"] if is_service is None else int(bool(is_service))}
+               "is_service": row["is_service"] if is_service is None else int(bool(is_service)),
+               "reorder_level": row["reorder_level"] if reorder_level is None else self._reorder(reorder_level)}
         if not new["name"]:
             raise ValueError("Item name is required")
         try:
-            self.conn.execute("UPDATE stock_items SET name=?, unit=?, hsn=?, gst_rate=?, is_service=? WHERE id=?",
-                              (new["name"], new["unit"], new["hsn"], new["gst_rate"], new["is_service"], item_id))
+            self.conn.execute("UPDATE stock_items SET name=?, unit=?, hsn=?, gst_rate=?, is_service=?, reorder_level=? WHERE id=?",
+                              (new["name"], new["unit"], new["hsn"], new["gst_rate"], new["is_service"],
+                               new["reorder_level"], item_id))
         except sqlite3.IntegrityError:
             raise ValueError(f"Item '{new['name']}' already exists")
         self.conn.commit()
@@ -508,6 +523,7 @@ class Books:
                               "total": inv["total"] / 100,
                               "lines": [{"item_id": l["item_id"], "name": l["name"], "qty": l["qty"], "rate": l["rate"] / 100,
                                         "gst_rate": l["gst_rate"], "disc_pct": l["disc_pct"],
+                                        "godown_id": l["godown_id"], "batch_no": l["batch_no"], "expiry": l["expiry"],
                                         "disc_amt": (l["discount"] / 100) if (l["disc_pct"] is None and l["discount"]) else None}
                                         for l in self.conn.execute(
                                             "SELECT l.*, i.name FROM invoice_lines l JOIN stock_items i ON i.id = l.item_id "
@@ -567,9 +583,10 @@ class Books:
         """(item_id, qty, rate[, gst_rate]) or a dict -> (item_id, qty, rate, gst_rate, disc_pct, disc_amt)."""
         if isinstance(line, dict):
             return (line.get("item_id"), line.get("qty"), line.get("rate"), line.get("gst_rate"),
-                    line.get("disc_pct"), line.get("disc_amt"))
-        t = tuple(line) + (None,) * (6 - len(line))
-        return t[:6]
+                    line.get("disc_pct"), line.get("disc_amt"), line.get("godown_id"), line.get("batch_no"),
+                    line.get("expiry"))
+        t = tuple(line) + (None,) * (9 - len(line))
+        return t[:9]
 
     def preview_invoice(self, kind, party_id, lines, pos=None, round_off=None):
         """Work out an invoice without saving it.
@@ -591,7 +608,7 @@ class Books:
         intra = is_intra_state(self.setting("state"), place)
         out_lines, totals = [], dict(taxable=0, cgst=0, sgst=0, igst=0)
         for raw in lines:
-            item_id, qty, rate, chosen, dpct, damt = self._norm_line(raw)
+            item_id, qty, rate, chosen, dpct, damt, godown, batch, expiry = self._norm_line(raw)
             item = self.conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
             if not item:
                 raise ValueError("Unknown stock item")
@@ -624,8 +641,14 @@ class Books:
                     raise ValueError("Discount cannot be more than the value of the line")
             taxable = gross - discount
             cg, sg, ig = compute_gst(taxable, gst_rate, intra)
+            godown = int(godown) if godown not in (None, "", 0, "0") else None
+            if godown is not None and not self.conn.execute("SELECT 1 FROM godowns WHERE id=?", (godown,)).fetchone():
+                raise ValueError("Unknown godown")
+            batch = str(batch or "").strip()[:40]
+            expiry = parse_date(expiry) if expiry not in (None, "") else ""
             out_lines.append(dict(item_id=item_id, qty=qty, rate=rate_p, gst_rate=gst_rate, gross=gross,
-                                  discount=discount, disc_pct=pct_val, taxable=taxable, cgst=cg, sgst=sg, igst=ig))
+                                  discount=discount, disc_pct=pct_val, taxable=taxable, cgst=cg, sgst=sg, igst=ig,
+                                  godown_id=godown, batch_no=batch, expiry=expiry, service=bool(item["is_service"])))
             totals["taxable"] += taxable; totals["cgst"] += cg
             totals["sgst"] += sg; totals["igst"] += ig
         raw_total = sum(totals[k] for k in ("taxable", "cgst", "sgst", "igst"))
@@ -686,10 +709,20 @@ class Books:
              inv["total"], inv["round_off"], terms["due_date"], terms["credit_days"], terms["pos"], terms["ship_to"],
              terms["vehicle_no"], terms["transporter"], terms["lr_no"]))
         self.conn.executemany(
-            "INSERT INTO invoice_lines(voucher_id, item_id, qty, rate, gst_rate, taxable, cgst, sgst, igst, discount, disc_pct)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO invoice_lines(voucher_id, item_id, qty, rate, gst_rate, taxable, cgst, sgst, igst, discount, disc_pct,"
+            " godown_id, batch_no, expiry) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [(vid, l["item_id"], l["qty"], l["rate"], l["gst_rate"], l["taxable"], l["cgst"], l["sgst"], l["igst"],
-              l["discount"], l["disc_pct"]) for l in inv["lines"]])
+              l["discount"], l["disc_pct"], l["godown_id"], "" if l["service"] else l["batch_no"],
+              "" if l["service"] else l["expiry"]) for l in inv["lines"]])
+
+    def _check_stock_for(self, kind, inv, iso, exclude_voucher=None):
+        """With the 'block' stock check on, sales and debit notes cannot take a godown or batch below zero."""
+        if kind not in ("Sales", "Debit Note"):
+            return
+        from . import inventory
+        main = inventory.main_godown(self)
+        inventory.check_outflow(self, [(l["item_id"], l["godown_id"] or main, l["batch_no"], l["qty"])
+                                       for l in inv["lines"] if not l["service"]], iso, exclude_voucher)
 
     def add_invoice(self, kind, vdate, party_id, lines, narration="", ref="", **opts) -> int:
         """Post a Sales / Purchase invoice or a Credit / Debit Note as a balanced voucher + stock lines.
@@ -699,6 +732,8 @@ class Books:
         """
         inv = self.preview_invoice(kind, party_id, lines, pos=opts.get("pos"), round_off=opts.get("round_off"))
         terms = self._invoice_terms(party_id, parse_date(vdate), opts)
+        self._check_lock(parse_date(vdate))
+        self._check_stock_for(kind, inv, parse_date(vdate))
         try:
             vid = self.add_voucher(kind, vdate, self._invoice_entries(kind, party_id, inv),
                                    narration, ref, _commit=False, cash_check="skip")
@@ -723,6 +758,7 @@ class Books:
         iso = parse_date(vdate)
         self._check_lock(iso, self.conn.execute("SELECT date FROM vouchers WHERE id=?", (voucher_id,)).fetchone()["date"])
         terms = self._invoice_terms(party_id, iso, opts)
+        self._check_stock_for(kind, inv, iso, exclude_voucher=voucher_id)
         signed = self._signed_entries(self._invoice_entries(kind, party_id, inv))
         try:
             self.conn.execute("UPDATE vouchers SET date=?, narration=?, ref=? WHERE id=?",
@@ -980,6 +1016,126 @@ class Books:
                 (ledger_id, f"%{learn_keyword.strip().upper()}%"))
         self.conn.commit()
 
+    # ---- godowns and the stock journal -----------------------------------------
+    def godowns(self):
+        return self.conn.execute("SELECT * FROM godowns ORDER BY (name <> 'Main Location'), name").fetchall()
+
+    def add_godown(self, name) -> int:
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("Godown name is required")
+        try:
+            cur = self.conn.execute("INSERT INTO godowns(name) VALUES (?)", (name,))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"Godown '{name}' already exists")
+        self.conn.commit()
+        return cur.lastrowid
+
+    def delete_godown(self, godown_id):
+        row = self.conn.execute("SELECT name FROM godowns WHERE id=?", (godown_id,)).fetchone()
+        if not row:
+            raise ValueError("Godown not found")
+        if row["name"] == "Main Location":
+            raise ValueError("The Main Location cannot be deleted")
+        used = self.conn.execute(
+            """SELECT 1 FROM invoice_lines WHERE godown_id=:g UNION SELECT 1 FROM stock_moves WHERE godown_id=:g OR to_godown_id=:g
+               UNION SELECT 1 FROM opening_godown WHERE godown_id=:g""", {"g": godown_id}).fetchone()
+        if used:
+            raise ValueError("This godown has stock movements and cannot be deleted")
+        self.conn.execute("DELETE FROM godowns WHERE id=?", (godown_id,))
+        self.conn.commit()
+
+    def _move_number(self, kind):
+        return (self.conn.execute("SELECT COALESCE(MAX(number), 0) FROM stock_moves WHERE kind=?", (kind,)).fetchone()[0]) + 1
+
+    def _stock_item_for_move(self, item_id):
+        it = self.conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
+        if not it:
+            raise ValueError("Unknown stock item")
+        if it["is_service"]:
+            raise ValueError("Services are not held in stock")
+        return it
+
+    def _godown_for_move(self, godown_id, what="godown"):
+        if not self.conn.execute("SELECT 1 FROM godowns WHERE id=?", (godown_id,)).fetchone():
+            raise ValueError(f"Choose the {what}")
+        return int(godown_id)
+
+    @staticmethod
+    def _move_qty(qty, signed=False):
+        try:
+            q = float(qty)
+        except (TypeError, ValueError):
+            raise ValueError("Enter a quantity")
+        if q == 0 or (q < 0 and not signed):
+            raise ValueError("Quantity must be greater than zero")
+        return q
+
+    def add_stock_transfer(self, vdate, item_id, qty, from_godown, to_godown, narration="") -> int:
+        """Move quantity from one godown to another. No accounting entry and no change in value."""
+        from . import inventory
+        iso = parse_date(vdate)
+        self._check_lock(iso)
+        self._stock_item_for_move(item_id)
+        src, dst = self._godown_for_move(from_godown, "godown to move from"), self._godown_for_move(to_godown, "godown to move to")
+        if src == dst:
+            raise ValueError("Choose two different godowns")
+        q = self._move_qty(qty)
+        inventory.check_outflow(self, [(item_id, src, "", q)], iso)
+        cur = self.conn.execute(
+            "INSERT INTO stock_moves(kind, number, date, item_id, qty, godown_id, to_godown_id, narration) VALUES (?,?,?,?,?,?,?,?)",
+            ("Transfer", self._move_number("Transfer"), iso, item_id, q, src, dst, (narration or "").strip()))
+        self.conn.commit()
+        return cur.lastrowid
+
+    def add_stock_adjustment(self, vdate, item_id, qty, godown, batch_no="", narration="") -> int:
+        """Add (positive) or remove (negative) quantity: damage, theft, found stock, a physical count correction.
+
+        It is valued at the item's average cost, so a loss lowers closing stock and therefore profit.
+        """
+        from . import inventory
+        iso = parse_date(vdate)
+        self._check_lock(iso)
+        self._stock_item_for_move(item_id)
+        g = self._godown_for_move(godown)
+        q = self._move_qty(qty, signed=True)
+        batch = (batch_no or "").strip()[:40]
+        if q < 0:
+            inventory.check_outflow(self, [(item_id, g, batch, -q)], iso)
+        cur = self.conn.execute(
+            "INSERT INTO stock_moves(kind, number, date, item_id, qty, godown_id, batch_no, narration) VALUES (?,?,?,?,?,?,?,?)",
+            ("Adjustment", self._move_number("Adjustment"), iso, item_id, q, g, batch, (narration or "").strip()))
+        self.conn.commit()
+        return cur.lastrowid
+
+    def stock_moves(self):
+        return self.conn.execute(
+            """SELECT m.*, i.name AS item, i.unit, g.name AS godown, t.name AS to_godown FROM stock_moves m
+               JOIN stock_items i ON i.id=m.item_id JOIN godowns g ON g.id=m.godown_id LEFT JOIN godowns t ON t.id=m.to_godown_id
+               ORDER BY m.date DESC, m.id DESC""").fetchall()
+
+    def delete_stock_move(self, move_id):
+        row = self.conn.execute("SELECT * FROM stock_moves WHERE id=?", (move_id,)).fetchone()
+        if not row:
+            raise ValueError("Stock journal entry not found")
+        self._check_lock(row["date"])
+        self.conn.execute("DELETE FROM stock_moves WHERE id=?", (move_id,))
+        self.conn.commit()
+
+    def add_opening_batch(self, item_id, batch_no, qty, expiry=""):
+        """Batch balance brought forward. The item's opening quantity is not changed; this only labels part of it."""
+        self._stock_item_for_move(item_id)
+        batch = (batch_no or "").strip()[:40]
+        if not batch:
+            raise ValueError("Batch number is required")
+        q = self._move_qty(qty)
+        try:
+            self.conn.execute("INSERT INTO batch_opening(item_id, batch_no, expiry, qty) VALUES (?,?,?,?)",
+                              (item_id, batch, parse_date(expiry) if expiry else "", q))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"Opening batch {batch} already exists for this item")
+        self.conn.commit()
+
     # ---- financial year close ------------------------------------------------
     def year_close_plan(self, end):
         """What a year-end close would carry into the next year's company file. Changes nothing."""
@@ -1060,11 +1216,29 @@ class Books:
                 nc.execute("INSERT INTO ledgers(name, group_id, opening) VALUES (?,?,?)",
                            (retained, new.group_id("Reserves & Surplus"), -plan["profit"]))
             positions = {p[0]["id"]: p for p in reports.stock_positions(self, iso)}
+            item_map = {}
             for it in self.stock_items():
                 p = positions.get(it["id"])
                 qty, val = (p[3], p[5]) if p else (0, 0)
-                nc.execute("INSERT INTO stock_items(name, unit, hsn, gst_rate, opening_qty, opening_value, is_service) "
-                           "VALUES (?,?,?,?,?,?,?)", (it["name"], it["unit"], it["hsn"], it["gst_rate"], qty, val, it["is_service"]))
+                new_item = nc.execute(
+                    "INSERT INTO stock_items(name, unit, hsn, gst_rate, opening_qty, opening_value, is_service, reorder_level) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (it["name"], it["unit"], it["hsn"], it["gst_rate"], qty, val, it["is_service"],
+                                                 it["reorder_level"])).lastrowid
+                item_map[it["id"]] = new_item
+            from . import inventory
+            for g in self.godowns():
+                nc.execute("INSERT OR IGNORE INTO godowns(name) VALUES (?)", (g["name"],))
+            new_gods = {r["name"]: r["id"] for r in nc.execute("SELECT id, name FROM godowns")}
+            old_gods = {g["id"]: g["name"] for g in self.godowns()}
+            main = inventory.main_godown(self)
+            for (old_item, gid), q in inventory.godown_balances(self, iso).items():
+                if gid != main and abs(q) > 1e-9 and old_item in item_map:      # the Main Location is the remainder
+                    nc.execute("INSERT INTO opening_godown(item_id, godown_id, qty) VALUES (?,?,?)",
+                               (item_map[old_item], new_gods[old_gods[gid]], q))
+            for (old_item, batch), (q, exp) in inventory.batch_balances(self, iso).items():
+                if q > 1e-9 and old_item in item_map:
+                    nc.execute("INSERT INTO batch_opening(item_id, batch_no, expiry, qty) VALUES (?,?,?,?)",
+                               (item_map[old_item], batch, exp, q))
             for r in self.conn.execute("SELECT keyword, ledger_id FROM bank_rules"):
                 if r["ledger_id"] in ids:
                     nc.execute("INSERT OR IGNORE INTO bank_rules(keyword, ledger_id) VALUES (?,?)", (r["keyword"], ids[r["ledger_id"]]))

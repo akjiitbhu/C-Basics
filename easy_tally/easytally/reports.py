@@ -237,6 +237,8 @@ def stock_positions(b: Books, as_on):
                JOIN invoices i ON i.voucher_id=l.voucher_id JOIN vouchers v ON v.id=i.voucher_id
                WHERE l.item_id=? AND v.date <= ? GROUP BY i.kind""", (it["id"], as_on)).fetchall()
         d = {x["kind"]: x for x in q}
+        adj = b.conn.execute("SELECT COALESCE(SUM(qty), 0) FROM stock_moves WHERE item_id=? AND kind='Adjustment' AND date<=?",
+                             (it["id"], as_on)).fetchone()[0]
 
         def g(kind, f):
             return d[kind][f] if kind in d else 0
@@ -244,10 +246,12 @@ def stock_positions(b: Books, as_on):
         pq = g("Purchase", "q") - g("Debit Note", "q")
         pv = g("Purchase", "t") - g("Debit Note", "t")
         sq = g("Sales", "q") - g("Credit Note", "q")
-        in_qty = it["opening_qty"] + pq
-        avg = (it["opening_value"] + pv) / in_qty if in_qty else 0
-        close = in_qty - sq
-        out.append((it, in_qty, sq, close, avg, int(round(avg * close))))
+        base_qty = it["opening_qty"] + pq
+        avg = (it["opening_value"] + pv) / base_qty if base_qty else 0      # adjustments do not change the average cost
+        in_qty = base_qty + max(adj, 0)
+        out_qty = sq + max(-adj, 0)
+        close = in_qty - out_qty
+        out.append((it, in_qty, out_qty, close, avg, int(round(avg * close))))
     return out
 
 
@@ -466,6 +470,10 @@ REPORT_CATALOG = [
     ("Stock", "Stock Summary", [], True),
     ("Stock", "Stock Ledger", ["item"], False),
     ("Stock", "Item-wise Summary", [], False),
+    ("Stock", "Godown-wise Stock", [], True),
+    ("Stock", "Batch Summary", [], True),
+    ("Stock", "Expiry Report", [], True),
+    ("Stock", "Reorder Report", [], True),
     ("Outstanding", "Receivables Ageing", [], True),
     ("Outstanding", "Payables Ageing", [], True),
     ("Books", "Bank Reconciliation", ["ledger"], True),
@@ -504,6 +512,10 @@ def run_report(b: Books, name: str, start: str, end: str, ledger_id=None, group=
         return stock_summary(b, end)
     if name == "Cash Limit Exceptions":
         return cash_exceptions(b, start, end)
+    if name in ("Godown-wise Stock", "Batch Summary", "Expiry Report", "Reorder Report"):
+        from . import inventory
+        return {"Godown-wise Stock": inventory.godown_summary, "Batch Summary": inventory.batch_summary,
+                "Expiry Report": inventory.expiry_report, "Reorder Report": inventory.reorder_report}[name](b, end)
     if name == "Receivables Ageing":
         return ageing(b, end, True)
     if name == "Payables Ageing":
