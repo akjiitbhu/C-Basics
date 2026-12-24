@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY,
     voucher_id INTEGER NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
     ledger_id INTEGER NOT NULL REFERENCES ledgers(id),
-    amount INTEGER NOT NULL                    -- paise, Dr positive / Cr negative
+    amount INTEGER NOT NULL,                   -- paise, Dr positive / Cr negative
+    bank_date TEXT                             -- bank reconciliation: date the bank cleared this entry (NULL = not yet)
 );
 CREATE INDEX IF NOT EXISTS idx_entries_voucher ON entries(voucher_id);
 CREATE INDEX IF NOT EXISTS idx_entries_ledger ON entries(ledger_id);
@@ -244,7 +245,7 @@ def connect(path) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def migrate(conn: sqlite3.Connection):
@@ -289,6 +290,9 @@ def migrate(conn: sqlite3.Connection):
             "ship_to": "TEXT NOT NULL DEFAULT ''", "vehicle_no": "TEXT NOT NULL DEFAULT ''",
             "transporter": "TEXT NOT NULL DEFAULT ''", "lr_no": "TEXT NOT NULL DEFAULT ''"})
         _add_columns(conn, "invoice_lines", {"discount": "INTEGER NOT NULL DEFAULT 0", "disc_pct": "REAL"})
+    if version < 4:
+        # v4: bank reconciliation. Everything entered before this existed is left unreconciled.
+        _add_columns(conn, "entries", {"bank_date": "TEXT"})
     _ensure_groups(conn)
     _ensure_ledgers(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

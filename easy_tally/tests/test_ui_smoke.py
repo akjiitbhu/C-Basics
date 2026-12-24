@@ -167,9 +167,10 @@ class UISmoke(unittest.TestCase):
 
     def test_all_reports_run(self):
         self.books.add_ledger("Cust", "Sundry Debtors")
+        self.books.add_ledger("HDFC", "Bank Accounts")
         for name in T.REPORT_NAMES:
             self.reports.name.set(name)
-            self.reports.ledger.set("Cash")
+            self.reports.ledger.set("HDFC" if name == "Bank Reconciliation" else "Cash")
             self.reports.run()
             self.assertIsNotNone(self.reports.report)
         self.assertEqual(self.errors(), [])

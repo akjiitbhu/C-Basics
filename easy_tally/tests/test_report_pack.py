@@ -233,7 +233,10 @@ class DrillDownLinks(unittest.TestCase):
         kw = {"ledger_id": self.b.ledger_id("Acme"), "group": "Current Assets", "vtype": "Payment",
               "item_id": self.b.stock_items()[0]["id"]}
         for name in names:
-            rep = reports.run_report(self.b, name, START, END, **kw)
+            if name == "Bank Reconciliation":
+                rep = reports.run_report(self.b, name, START, END, **{**kw, "ledger_id": self.b.ledger_id("HDFC")})
+            else:
+                rep = reports.run_report(self.b, name, START, END, **kw)
             self.assertTrue(rep.title and rep.columns, name)
             self.assertTrue(all(len(r) == len(rep.columns) for r in rep.rows), f"ragged rows in {name}")
         self.assertEqual(need["Stock Ledger"], ["item"])

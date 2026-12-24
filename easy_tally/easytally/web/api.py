@@ -383,6 +383,27 @@ class Api:
         name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (v["ref"] or f"{v['number']}"))
         return ("application/pdf", data, f"invoice_{name}.pdf")
 
+    # ---- bank reconciliation -----------------------------------------------
+    def recon(self, q, body, raw):
+        b = self._b()
+        s = b.recon_summary(_int(q.get("ledger_id"), "bank account"), parse_date(q.get("end", "")))
+        show = lambda p: fmt(abs(p)) if p else ""
+        return {"ledger": s["ledger"], "books": fmt_dr_cr(s["books"]) or "0.00", "bank": fmt_dr_cr(s["bank"]) or "0.00",
+                "deposits": fmt(s["deposits_in_transit"]), "issued": fmt(s["payments_pending"]),
+                "cleared": sum(1 for i in s["items"] if i["bank_date"]), "uncleared": len(s["pending"]),
+                "rows": [{"id": i["entry_id"], "voucher_id": i["voucher_id"], "date": display_date(i["date"]),
+                          "vtype": i["vtype"], "number": i["number"], "ref": i["ref"], "particulars": i["particulars"] or "",
+                          "deposit": show(i["amount"] if i["amount"] > 0 else 0),
+                          "withdrawal": show(-i["amount"] if i["amount"] < 0 else 0),
+                          "bank_date": i["bank_date"] or ""} for i in s["items"]]}
+
+    def recon_set(self, q, body, raw):
+        n = self._b().set_bank_date([_int(i) for i in body.get("ids", [])], body.get("date") or "")
+        return {"changed": n}
+
+    def recon_auto(self, q, body, raw):
+        return {"matched": self._b().auto_match(_int(body.get("ledger_id"), "bank account"))}
+
     # ---- bank statements ---------------------------------------------------
     def bank_accounts(self, q, body, raw):
         return [{"id": l["id"], "name": l["name"]} for l in self._b().ledgers("Bank Accounts")]
@@ -636,6 +657,8 @@ ROUTES = {
     ("POST", "/api/invoices/update"): (Api.invoice_update, "write"),
     ("POST", "/api/invoices/preview"): (Api.invoice_preview, "read"), ("GET", "/api/invoice.pdf"): (Api.invoice_pdf, "read"),
     ("GET", "/api/invoice.html"): (Api.invoice_html, "read"),
+    ("GET", "/api/recon"): (Api.recon, "read"), ("POST", "/api/recon/set"): (Api.recon_set, "write"),
+    ("POST", "/api/recon/auto"): (Api.recon_auto, "write"),
     ("GET", "/api/bank/accounts"): (Api.bank_accounts, "read"), ("GET", "/api/bank/txns"): (Api.bank_txns, "read"),
     ("POST", "/api/bank/import"): (Api.bank_import, "write", Api._import_prep),
     ("POST", "/api/bank/set_ledger"): (Api.bank_set_ledger, "write"),
@@ -658,6 +681,7 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
+    "/api/recon/set": "Bank reconciliation updated", "/api/recon/auto": "Bank entries auto-matched to statement",
     "/api/ledgers": "Ledger added", "/api/ledgers/update": "Ledger changed", "/api/ledgers/delete": "Ledger deleted", "/api/items": "Stock item added", "/api/items/update": "Stock item changed",
     "/api/items/delete": "Stock item deleted", "/api/vouchers": "Voucher added", "/api/vouchers/update": "Voucher edited",
     "/api/vouchers/delete": "Voucher deleted", "/api/invoices": "Invoice added", "/api/invoices/update": "Invoice edited",

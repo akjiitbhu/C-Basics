@@ -464,11 +464,13 @@ class Books:
         signed = self._signed_entries(entries)
         self._check_cash(signed, iso, cash_check, exclude_voucher=voucher_id)
         try:
+            cleared = {(r["ledger_id"], r["amount"]): r["bank_date"] for r in self.conn.execute(
+                "SELECT ledger_id, amount, bank_date FROM entries WHERE voucher_id=? AND bank_date IS NOT NULL", (voucher_id,))}
             self.conn.execute("UPDATE vouchers SET date=?, narration=?, ref=? WHERE id=?",
                               (iso, narration.strip(), ref.strip(), voucher_id))
             self.conn.execute("DELETE FROM entries WHERE voucher_id=?", (voucher_id,))
-            self.conn.executemany("INSERT INTO entries(voucher_id, ledger_id, amount) VALUES (?,?,?)",
-                                  [(voucher_id, lid, a) for lid, a in signed])
+            self.conn.executemany("INSERT INTO entries(voucher_id, ledger_id, amount, bank_date) VALUES (?,?,?,?)",
+                                  [(voucher_id, lid, a, cleared.pop((lid, a), None)) for lid, a in signed])
             self.conn.commit()
         except Exception:
             self.conn.rollback()
@@ -944,6 +946,94 @@ class Books:
                 (ledger_id, f"%{learn_keyword.strip().upper()}%"))
         self.conn.commit()
 
+    # ---- bank reconciliation (BRS) ------------------------------------------
+    def _bank_ledger(self, ledger_id):
+        led = self.get_ledger(ledger_id) if ledger_id else None
+        if not led or led["group_name"] != "Bank Accounts":
+            raise ValueError("Choose a bank account ledger")
+        return led
+
+    def recon_items(self, ledger_id, as_on):
+        """Every entry on a bank ledger up to a date, with the date the bank cleared it (None = still uncleared)."""
+        self._bank_ledger(ledger_id)
+        rows = self.conn.execute(
+            """SELECT e.id AS entry_id, e.amount, e.bank_date, v.id AS voucher_id, v.date, v.vtype, v.number, v.ref,
+                      (SELECT group_concat(l2.name, ', ') FROM entries e2 JOIN ledgers l2 ON l2.id = e2.ledger_id
+                        WHERE e2.voucher_id = v.id AND e2.id <> e.id) AS particulars
+               FROM entries e JOIN vouchers v ON v.id = e.voucher_id
+               WHERE e.ledger_id = ? AND v.date <= ? ORDER BY v.date, v.id, e.id""",
+            (ledger_id, parse_date(as_on))).fetchall()
+        return [dict(r) for r in rows]
+
+    def recon_summary(self, ledger_id, as_on):
+        """Balance as per books, the entries the bank has not cleared by that date, and the balance as per bank.
+
+        The opening balance is taken as agreed with the bank. Dr = money in the books but not yet credited by
+        the bank (deposits in transit); Cr = payments in the books the bank has not yet paid (cheques issued).
+        """
+        iso = parse_date(as_on)
+        led = self._bank_ledger(ledger_id)
+        items = self.recon_items(ledger_id, iso)
+        books = led["opening"] + sum(i["amount"] for i in items)
+        pending = [i for i in items if not i["bank_date"] or i["bank_date"] > iso]
+        deposits = sum(i["amount"] for i in pending if i["amount"] > 0)
+        issued = -sum(i["amount"] for i in pending if i["amount"] < 0)
+        return {"ledger": led["name"], "books": books, "deposits_in_transit": deposits, "payments_pending": issued,
+                "bank": books - deposits + issued, "pending": pending, "items": items}
+
+    def set_bank_date(self, entry_ids, bank_date):
+        """Mark entries cleared on a date, or (blank date) mark them uncleared again. Returns how many changed."""
+        iso = parse_date(bank_date) if bank_date else None
+        n = 0
+        for eid in entry_ids:
+            row = self.conn.execute(
+                "SELECT l.name, g.name AS grp FROM entries e JOIN ledgers l ON l.id = e.ledger_id "
+                "JOIN groups g ON g.id = l.group_id WHERE e.id = ?", (eid,)).fetchone()
+            if not row or row["grp"] != "Bank Accounts":
+                raise ValueError("Only bank account entries can be reconciled")
+            self.conn.execute("UPDATE entries SET bank_date=? WHERE id=?", (iso, eid))
+            n += 1
+        self.conn.commit()
+        return n
+
+    def auto_match(self, ledger_id, window_days=7):
+        """Match uncleared book entries with imported, still-unbooked statement rows of the same amount and direction.
+
+        The statement date within `window_days` of the voucher date and closest wins; a row is used once. A matched
+        entry is cleared on the statement date and the statement row is marked as booked against that voucher, so it
+        cannot be posted a second time. Returns the number matched.
+        """
+        self._bank_ledger(ledger_id)
+        entries = [i for i in self.recon_items(ledger_id, "31-12-9999") if not i["bank_date"]]
+        linked = {r[0] for r in self.conn.execute("SELECT voucher_id FROM bank_txns WHERE voucher_id IS NOT NULL")}
+        txns = [dict(t) for t in self.conn.execute(
+            "SELECT * FROM bank_txns WHERE bank_ledger_id=? AND voucher_id IS NULL AND verified=1 ORDER BY date, id",
+            (ledger_id,))]
+        used, matched = set(), 0
+        for e in entries:
+            if e["voucher_id"] in linked:
+                continue
+            want_credit = e["amount"] > 0                       # money into the bank = a deposit = a statement credit
+            best = None
+            for t in txns:
+                if t["id"] in used or (t["credit"] if want_credit else t["debit"]) != abs(e["amount"]):
+                    continue
+                gap = abs((date.fromisoformat(t["date"]) - date.fromisoformat(e["date"])).days)
+                if gap <= window_days and (best is None or gap < best[0]):
+                    best = (gap, t)
+            if not best:
+                continue
+            t = best[1]
+            used.add(t["id"]); linked.add(e["voucher_id"])
+            others = self.conn.execute("SELECT ledger_id FROM entries WHERE voucher_id=? AND id<>?",
+                                       (e["voucher_id"], e["entry_id"])).fetchall()
+            self.conn.execute("UPDATE entries SET bank_date=? WHERE id=?", (t["date"], e["entry_id"]))
+            self.conn.execute("UPDATE bank_txns SET voucher_id=?, counter_ledger_id=COALESCE(counter_ledger_id, ?) WHERE id=?",
+                              (e["voucher_id"], others[0]["ledger_id"] if len(others) == 1 else None, t["id"]))
+            matched += 1
+        self.conn.commit()
+        return matched
+
     def post_bank_transactions(self, txn_ids, use_suspense: bool = False):
         """Create Payment/Receipt vouchers for staged rows. Returns (posted, skipped).
 
@@ -970,6 +1060,8 @@ class Books:
                                        narration=t["narration"], ref=t["ref"], _commit=False, cash_check="confirmed")
                 self.conn.execute("UPDATE bank_txns SET voucher_id=?, counter_ledger_id=? WHERE id=?",
                                   (vid, counter, tid))
+                self.conn.execute("UPDATE entries SET bank_date=? WHERE voucher_id=? AND ledger_id=?",
+                                  (t["date"], vid, t["bank_ledger_id"]))
                 posted += 1
             self.conn.commit()
         except Exception:

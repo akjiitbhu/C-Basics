@@ -391,6 +391,28 @@ def overdue(b: Books, as_on, receivable=True) -> Report:
     return r
 
 
+def bank_reconciliation(b: Books, ledger_id: int, as_on) -> Report:
+    """Bank Reconciliation Statement: books balance -> bank balance, listing what the bank has not cleared yet."""
+    s = b.recon_summary(ledger_id, as_on)
+    r = Report(f"Bank Reconciliation: {s['ledger']} as on {display_date(as_on)}", ["Particulars", "Date", "Amount"])
+
+    def lines(sign):
+        for i in s["pending"]:
+            if (i["amount"] > 0) == (sign > 0):
+                r.rows.append([f"{i['vtype']} {i['ref'] or i['number']}: {i['particulars'] or ''}", display_date(i["date"]),
+                               fmt(abs(i["amount"]))])
+                r.link(0, "voucher", i["voucher_id"])
+    r.rows.append([f"Balance as per books", "", fmt_dr_cr(s["books"]) or "0.00"])
+    r.rows.append(["Add: payments issued but not yet cleared by the bank", "", ""])
+    lines(-1)
+    r.rows.append(["Total", "", fmt(s["payments_pending"])])
+    r.rows.append(["Less: deposits not yet credited by the bank", "", ""])
+    lines(1)
+    r.rows.append(["Total ", "", fmt(s["deposits_in_transit"])])
+    r.rows.append(["BALANCE AS PER BANK", "", fmt_dr_cr(s["bank"]) or "0.00"])
+    return r
+
+
 def outstanding_bills(b: Books, ledger_id: int, as_on) -> Report:
     led = b.get_ledger(ledger_id)
     r = Report(f"Outstanding bills: {led['name']} as on {display_date(as_on)}",
@@ -446,6 +468,7 @@ REPORT_CATALOG = [
     ("Stock", "Item-wise Summary", [], False),
     ("Outstanding", "Receivables Ageing", [], True),
     ("Outstanding", "Payables Ageing", [], True),
+    ("Books", "Bank Reconciliation", ["ledger"], True),
     ("Outstanding", "Overdue Receivables", [], True),
     ("Outstanding", "Overdue Payables", [], True),
     ("Outstanding", "Outstanding Bills", ["ledger"], True),
@@ -485,6 +508,10 @@ def run_report(b: Books, name: str, start: str, end: str, ledger_id=None, group=
         return ageing(b, end, True)
     if name == "Payables Ageing":
         return ageing(b, end, False)
+    if name == "Bank Reconciliation":
+        if not ledger_id:
+            raise ValueError("Choose a bank account for the Bank Reconciliation.")
+        return bank_reconciliation(b, int(ledger_id), end)
     if name == "Overdue Receivables":
         return overdue(b, end, True)
     if name == "Overdue Payables":

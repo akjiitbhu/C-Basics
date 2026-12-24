@@ -78,7 +78,7 @@ const fyStart=()=>{const d=new Date();const y=d.getMonth()>=3?d.getFullYear():d.
 let META={}, TAB="masters", ME=null;
 const ROLE={admin:["read","write","delete","admin"],accountant:["read","write","delete"],viewer:["read"]};
 const can=p=>!!ME&&ROLE[ME.role].includes(p);
-const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["reports","Reports & GST"],["admin","Admin"]];
+const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["reports","Reports & GST"],["admin","Admin"]];
 
 async function api(path,body,raw){
   const o={headers:{"X-EasyTally":"1"}};
@@ -141,13 +141,13 @@ async function picker(){
    <div class="row"><input type="file" id="rf" accept=".zip,.db" style="width:auto"><button class="b" onclick="restoreFile('rf')">Restore</button></div>`:""}</div>`;
 }
 // Anything half-finished belongs to one company: never carry it into another one.
-function resetState(){VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:""};RL=[];RHIST=[]}
+function resetState(){VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
 const openCo=guard(async s=>{await api("/api/company/open",{slug:s});resetState();await start()});
 const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value,state:$("#cs").value,gstin:$("#cg").value});resetState();await start();toast("Company created. GST ledgers (Output / Input CGST, SGST, IGST) are ready under Duties & Taxes.")});
 const switchCompany=guard(async()=>{await api("/api/company/close",{});resetState();await start()});
 const quit=async()=>{if(!confirm("Quit EasyTally? Your data is saved."))return;try{await api("/api/shutdown",{})}catch{}document.body.innerHTML='<p style="padding:40px">EasyTally has stopped. You can close this tab. Start it again from the Start menu.</p>'};
 function go(t){TAB=t;start()}
-const show=guard(async()=>{await({masters,vouchers,invoices,bank,reports,admin}[TAB])()});
+const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,reports,admin}[TAB])()});
 
 const KIND_LABEL={"Sales":"Tax Invoice (GST Sale)","Purchase":"Purchase","Credit Note":"Credit Note","Debit Note":"Debit Note"};
 // GST % choices: the current slabs, plus the item's own older rate if it still carries one (shown as "(old)").
@@ -642,6 +642,36 @@ const gstCheck=guard(async()=>{
    <a class="b p" href="/api/gst/gstr3b.json?month=${m}">GSTR-3B JSON</a><a class="b" href="/api/gst/gstr3b.xlsx?month=${m}">GSTR-3B Excel</a></div>
    <p class="muted">Validate the JSON in the GST offline tool or portal before filing; the portal format can change.</p>`;
 });
+
+/* ---------- bank reconciliation ---------- */
+let RC={ledger:"",end:today(),show:"all"}, RCD=null;
+const recon=guard(async()=>{
+  const accts=await api("/api/ledgers?group="+encodeURIComponent("Bank Accounts")),W=can("write");
+  if(!RC.ledger&&accts.length)RC.ledger=String(accts[0].id);
+  RCD=RC.ledger?await api("/api/recon?ledger_id="+RC.ledger+"&end="+RC.end):null;
+  const d=RCD,rows=d?d.rows.filter(r=>RC.show==="all"||!r.bank_date||r.bank_date>RC.end):[];
+  $("#main").innerHTML=`<div class="card"><h3>Bank reconciliation</h3>
+   <p class="muted" style="margin-top:0">Tick what the bank has cleared and give the date it appeared on the statement. What is left is your reconciliation: payments issued but not yet presented, and deposits not yet credited.</p>
+   <div class="grid"><div><label>Bank account</label><select id="rcl" onchange="RC.ledger=this.value;recon()">${opts(accts,"id","name",RC.ledger,accts.length?undefined:"No bank accounts")}</select></div>
+   <div><label>As on</label><input type="date" id="rce" value="${RC.end}" onchange="RC.end=this.value;recon()"></div>
+   <div><label>Show</label><select id="rcs" onchange="RC.show=this.value;recon()"><option value="all"${RC.show==="all"?" selected":""}>All entries</option><option value="open"${RC.show==="open"?" selected":""}>Uncleared only</option></select></div>
+   <div class="row" style="margin:0">${W?`<button class="b" onclick="rcAuto()" title="Match uncleared entries with imported statement rows of the same amount within 7 days">Auto-match with statement</button>`:""}<button class="b" onclick="rcBrs()">Open BRS report</button></div></div></div>
+  ${d?`<div class="card"><div class="grid" style="grid-template-columns:repeat(4,1fr)">
+   <div><label>Balance as per books</label><b>${esc(d.books)}</b></div><div><label>Add: payments not yet cleared</label><b>${d.issued}</b></div>
+   <div><label>Less: deposits not yet credited</label><b>${d.deposits}</b></div><div><label>Balance as per bank</label><b>${esc(d.bank)}</b></div></div>
+   <p class="muted" style="margin:8px 0 0">${d.cleared} entr${d.cleared===1?"y":"ies"} cleared, ${d.uncleared} not yet. Compare "Balance as per bank" with your latest statement: if they agree, you are reconciled.</p></div>
+  <div class="card">${W?`<div class="row" style="margin-top:0"><label style="margin:0">Cleared on</label><input type="date" id="rcd" value="${RC.end}" style="width:auto"><button class="b p" onclick="rcMark(true)">Mark selected cleared</button><button class="b" onclick="rcMark(false)">Mark selected uncleared</button><button class="b" onclick="const a=[...document.querySelectorAll('.rck')];const on=a.some(c=>!c.checked);a.forEach(c=>c.checked=on)">Tick / untick all</button></div>`:""}
+   ${table(["","Date","Voucher","Particulars","Deposit","Withdrawal","Cleared on"],rows.map(r=>`<tr><td>${W?`<input type="checkbox" class="rck" style="width:auto" value="${r.id}">`:""}</td><td>${r.date}</td><td><a href="#" class="dl" onclick="voucherView(${r.voucher_id});return false">${esc(r.vtype+" "+(r.ref||r.number))}</a></td><td>${esc(r.particulars)}</td><td class="n">${r.deposit}</td><td class="n">${r.withdrawal}</td><td>${W?`<input type="date" style="width:auto" value="${r.bank_date}" onchange="rcSet([${r.id}],this.value)">`:r.bank_date?r.bank_date.split("-").reverse().join("-"):""}</td></tr>`),[4,5])}</div>`:""}`;
+});
+const rcSet=guard(async(ids,date)=>{await api("/api/recon/set",{ids,date});recon()});
+const rcMark=guard(async cleared=>{
+  const ids=[...document.querySelectorAll(".rck:checked")].map(c=>Number(c.value));
+  if(!ids.length)throw new Error("Tick at least one entry");
+  if(cleared&&!$("#rcd").value)throw new Error("Choose the date the bank cleared them");
+  await api("/api/recon/set",{ids,date:cleared?$("#rcd").value:""});toast(cleared?"Marked cleared":"Marked uncleared");recon();
+});
+const rcAuto=guard(async()=>{const r=await api("/api/recon/auto",{ledger_id:RC.ledger});toast(r.matched?`${r.matched} entr${r.matched===1?"y":"ies"} matched with the statement`:"Nothing new matched (import the statement on the Bank Statements tab first)");recon()});
+const rcBrs=()=>{RHIST=[];RQ={...RQ,name:"Bank Reconciliation",ledger:RC.ledger,end:RC.end};TAB="reports";start()};
 
 /* ---------- admin ---------- */
 async function admin(){
