@@ -124,6 +124,35 @@ CREATE TABLE IF NOT EXISTS note_lines (
     qty REAL NOT NULL
 );
 
+-- GSTR-2B reconciliation: an imported monthly statement and how each document matches the books.
+CREATE TABLE IF NOT EXISTS gstr2b_imports (
+    id INTEGER PRIMARY KEY,
+    period TEXT NOT NULL UNIQUE,               -- 'YYYY-MM'
+    filename TEXT NOT NULL DEFAULT '',
+    gstin TEXT NOT NULL DEFAULT '',
+    skipped TEXT NOT NULL DEFAULT '{}',        -- sections in the file that are not reconciled, with counts (JSON)
+    imported_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gstr2b_docs (
+    id INTEGER PRIMARY KEY,
+    import_id INTEGER NOT NULL REFERENCES gstr2b_imports(id) ON DELETE CASCADE,
+    ctin TEXT NOT NULL,
+    supplier TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,                        -- 'Invoice' | 'Credit Note' | 'Debit Note'
+    number TEXT NOT NULL,
+    date TEXT NOT NULL,
+    value INTEGER NOT NULL DEFAULT 0,
+    taxable INTEGER NOT NULL DEFAULT 0,
+    igst INTEGER NOT NULL DEFAULT 0, cgst INTEGER NOT NULL DEFAULT 0, sgst INTEGER NOT NULL DEFAULT 0, cess INTEGER NOT NULL DEFAULT 0,
+    itc TEXT NOT NULL DEFAULT 'Y',             -- 'Y' = ITC available, 'N' = not available
+    reason TEXT NOT NULL DEFAULT '',
+    reverse INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'Missing in books',
+    voucher_id INTEGER REFERENCES vouchers(id) ON DELETE SET NULL,
+    reason_note TEXT NOT NULL DEFAULT '',
+    manual INTEGER NOT NULL DEFAULT 0          -- 1 = matched by hand: automatic matching leaves it alone
+);
+
 CREATE TABLE IF NOT EXISTS godowns (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE
@@ -351,7 +380,7 @@ def connect(path) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def migrate(conn: sqlite3.Connection):

@@ -480,6 +480,8 @@ REPORT_CATALOG = [
     ("Outstanding", "Overdue Receivables", [], True),
     ("Outstanding", "Overdue Payables", [], True),
     ("Outstanding", "Outstanding Bills", ["ledger"], True),
+    ("GST", "GSTR-2B Reconciliation", [], True),
+    ("GST", "GSTR-2B ITC Summary", [], True),
     ("Tax at source", "TDS / TCS Register", [], False),
     ("Tax at source", "TDS / TCS Liability", [], True),
     ("Orders", "Pending Sales Orders", [], True),
@@ -517,6 +519,9 @@ def run_report(b: Books, name: str, start: str, end: str, ledger_id=None, group=
         return stock_summary(b, end)
     if name == "Cash Limit Exceptions":
         return cash_exceptions(b, start, end)
+    if name in ("GSTR-2B Reconciliation", "GSTR-2B ITC Summary"):
+        from . import gstr2b
+        return (gstr2b.reconciliation if name.endswith("Reconciliation") else gstr2b.itc_summary)(b, end[:7])
     if name in ("TDS / TCS Register", "TDS / TCS Liability"):
         from . import tds
         return tds.register(b, start, end) if name.endswith("Register") else tds.liability(b, end)

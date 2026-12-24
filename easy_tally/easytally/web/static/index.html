@@ -78,7 +78,7 @@ const fyStart=()=>{const d=new Date();const y=d.getMonth()>=3?d.getFullYear():d.
 let META={}, TAB="masters", ME=null;
 const ROLE={admin:["read","write","delete","admin"],accountant:["read","write","delete"],viewer:["read"]};
 const can=p=>!!ME&&ROLE[ME.role].includes(p);
-const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["orders","Orders"],["inventory","Inventory"],["reports","Reports & GST"],["admin","Admin"]];
+const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["orders","Orders"],["gstr2b","GSTR-2B"],["inventory","Inventory"],["reports","Reports & GST"],["admin","Admin"]];
 
 async function api(path,body,raw){
   const o={headers:{"X-EasyTally":"1"}};
@@ -141,13 +141,13 @@ async function picker(){
    <div class="row"><input type="file" id="rf" accept=".zip,.db" style="width:auto"><button class="b" onclick="restoreFile('rf')">Restore</button></div>`:""}</div>`;
 }
 // Anything half-finished belongs to one company: never carry it into another one.
-function resetState(){OL=[];OEDIT=null;OPEN_ORD=null;ODRAFT=null;ORDF={kind:"",pending:true};VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
+function resetState(){G2={period:"",filter:"problems"};OL=[];OEDIT=null;OPEN_ORD=null;ODRAFT=null;ORDF={kind:"",pending:true};VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
 const openCo=guard(async s=>{await api("/api/company/open",{slug:s});resetState();await start()});
 const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value,state:$("#cs").value,gstin:$("#cg").value});resetState();await start();toast("Company created. Rate-wise GST ledgers (Output / Input CGST 9%, IGST 18%...) are ready under Duties & Taxes.")});
 const switchCompany=guard(async()=>{await api("/api/company/close",{});resetState();await start()});
 const quit=async()=>{if(!confirm("Quit EasyTally? Your data is saved."))return;try{await api("/api/shutdown",{})}catch{}document.body.innerHTML='<p style="padding:40px">EasyTally has stopped. You can close this tab. Start it again from the Start menu.</p>'};
 function go(t){TAB=t;start()}
-const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,orders,inventory,reports,admin}[TAB])()});
+const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,orders,gstr2b,inventory,reports,admin}[TAB])()});
 
 const KIND_LABEL={"Sales":"Tax Invoice (GST Sale)","Purchase":"Purchase","Credit Note":"Credit Note","Debit Note":"Debit Note"};
 // GST % choices: the current slabs, plus the item's own older rate if it still carries one (shown as "(old)").
@@ -715,6 +715,60 @@ const rcMark=guard(async cleared=>{
 });
 const rcAuto=guard(async()=>{const r=await api("/api/recon/auto",{ledger_id:RC.ledger});toast(r.matched?`${r.matched} entr${r.matched===1?"y":"ies"} matched with the statement`:"Nothing new matched (import the statement on the Bank Statements tab first)");recon()});
 const rcBrs=()=>{RHIST=[];RQ={...RQ,name:"Bank Reconciliation",ledger:RC.ledger,end:RC.end};TAB="reports";start()};
+
+/* ---------- GSTR-2B reconciliation ---------- */
+let G2={period:"",filter:"problems"};
+const G2_PROBLEM=["Mismatch","Probable","Missing in books","In books only"];
+const gstr2b=guard(async()=>{
+  const I=await api("/api/gstr2b"),W=can("write");
+  if(!G2.period||!I.some(i=>i.period===G2.period))G2.period=I.length?I[0].period:"";
+  $("#main").innerHTML=`<div class="card"><h3>GSTR-2B reconciliation</h3>
+   <p class="muted" style="margin-top:0">GSTR-2B lists the input tax credit your suppliers' returns give you. Download it as <b>JSON</b> from the GST portal (Returns → GSTR-2B → Download), import it here, and it is compared with your purchase invoices. Suppliers need their <b>GSTIN on the ledger</b> to be matched. B2B invoices and credit/debit notes are reconciled; other sections are listed as skipped.</p>
+   ${W?`<div class="row" style="margin:0"><input type="file" id="g2f" accept=".json,application/json" style="width:auto"><button class="b p" onclick="g2Import()">Import GSTR-2B</button></div>`:""}
+   ${I.length?table(["Month","File","Imported","Documents","Matched","To review","",""],I.map(i=>{const c=i.counts,ok=(c["Matched"]||0)+(c["Matched (manual)"]||0),bad=i.total-ok;return `<tr><td>${i.period_text}</td><td>${esc(i.filename)}</td><td>${i.imported_at.replace("T"," ")}</td><td class="n">${i.total}</td><td class="n">${ok}</td><td class="n${bad?" red":""}">${bad}</td><td>${Object.keys(i.skipped).length?`<span class="muted">skipped: ${Object.entries(i.skipped).map(([k,v])=>k+" "+v).join(", ")}</span>`:""}</td><td><button class="b" onclick="G2.period='${i.period}';gstr2b()">Open</button> ${delBtn("g2Del",i.id)}</td></tr>`}),[3,4,5]):`<p class="muted">Nothing imported yet.</p>`}</div>
+  ${G2.period?`<div class="card" id="g2d"></div>`:""}`;
+  if(G2.period)g2Detail();
+});
+const g2Import=guard(async(replace)=>{
+  const f=$("#g2f").files[0];if(!f)return toast("Choose the GSTR-2B JSON file first",true);
+  try{
+    const r=await api(`/api/gstr2b/import?filename=${encodeURIComponent(f.name)}&replace=${replace===true?1:0}`,undefined,await f.arrayBuffer());
+    G2.period=r.period;toast(`Imported ${r.total} documents`);
+  }catch(e){
+    if(/already imported/.test(e.message)&&confirm(e.message))return g2Import(true);
+    throw e;
+  }
+  gstr2b();
+});
+const g2Del=guard(async id=>{if(confirm("Delete this import and its matches? (The file is not needed again unless you re-import it.)")){await api("/api/gstr2b/delete",{id});G2.period="";gstr2b()}});
+const g2Detail=guard(async()=>{
+  const [R,I]=await Promise.all([api("/api/gstr2b/rows?period="+G2.period),api("/api/gstr2b")]),W=can("write");
+  const imp=I.find(i=>i.period===G2.period),count=st=>R.filter(r=>r.status===st).length;
+  const shown=R.filter(r=>G2.filter==="all"||(G2.filter==="problems"?G2_PROBLEM.includes(r.status):r.status===G2.filter));
+  const chip=(st,cls)=>`<span class="${cls}" style="margin-right:14px"><b>${count(st)}</b> ${st}</span>`;
+  $("#g2d").innerHTML=`<h3>${imp.period_text}</h3>
+   <p style="margin:0 0 8px">${chip("Matched","")}${chip("Matched (manual)","")}${chip("Mismatch","red")}${chip("Probable","red")}${chip("Missing in books","red")}${chip("In books only","red")}</p>
+   <div class="row" style="margin:0 0 10px"><select id="g2flt" style="width:auto" onchange="G2.filter=this.value;g2Detail()">${[["problems","Needs attention"],["all","Everything"],...["Matched","Matched (manual)","Mismatch","Probable","Missing in books","In books only"].map(x=>[x,x])].map(([v,t])=>`<option value="${v}"${G2.filter===v?" selected":""}>${t}</option>`).join("")}</select>
+   <button class="b" onclick="openReportAt('GSTR-2B ITC Summary','${G2.period}')">ITC summary</button><button class="b" onclick="openReportAt('GSTR-2B Reconciliation','${G2.period}')">Printable report</button>
+   ${W?`<button class="b" onclick="g2Rematch(${imp.id})" title="Run the matching again, e.g. after adding a supplier's GSTIN or booking an invoice">Re-run matching</button>`:""}</div>
+   ${shown.length?table(["Status","Supplier","2B invoice","Date","Taxable","Tax","ITC","Your invoice","Taxable","Tax","Note"],shown.map(r=>`<tr><td><span class="${G2_PROBLEM.includes(r.status)?"red":""}">${r.status}</span>${W&&r.doc_id?`<div style="margin-top:6px;white-space:nowrap">${g2Actions(r)}</div>`:""}</td><td>${esc(r.supplier)}<div class="muted">${esc(r.ctin)}</div></td><td>${esc(r.number)}${r.kind&&r.kind!=="Invoice"?` <span class="muted">(${r.kind})</span>`:""}</td><td>${r.date}</td><td class="n">${r.taxable}</td><td class="n">${r.tax}</td><td>${r.itc==="Y"?"Yes":r.itc==="N"?"No":""}</td><td>${r.book?`<a href="#" class="dl" onclick="voucherView(${r.book.id});return false">${esc(r.book.ref)}</a>`:""}</td><td class="n">${r.book?r.book.taxable:""}</td><td class="n">${r.book?r.book.tax:""}</td><td style="min-width:200px;white-space:normal">${esc(r.note)}</td></tr>`),[4,5,8,9]):`<p class="muted">Nothing to show for this filter.</p>`}`;
+});
+function g2Actions(r){
+  const accept=["Mismatch","Probable"].includes(r.status)?`<button class="b p" onclick="g2Link(${r.doc_id},${r.book.id})">Accept</button> `:"";
+  const un=r.book?`<button class="b" onclick="g2Unlink(${r.doc_id})">Unmatch</button>`:"";
+  const lk=!r.book?`<button class="b" onclick="g2Pick(${r.doc_id},this)">Link…</button>`:"";
+  return accept+un+lk;
+}
+const g2Link=guard(async(doc,v)=>{await api("/api/gstr2b/link",{doc_id:doc,voucher_id:v});toast("Matched");g2Detail()});
+const g2Unlink=guard(async doc=>{await api("/api/gstr2b/unlink",{doc_id:doc});g2Detail()});
+const g2Rematch=guard(async id=>{await api("/api/gstr2b/rematch",{id});toast("Matching re-run");g2Detail()});
+const g2Pick=guard(async(doc,btn)=>{
+  const C=await api("/api/gstr2b/candidates?doc_id="+doc);
+  if(!C.length)return toast("There is no unmatched purchase invoice to link to. Book the invoice first.",true);
+  const td=btn.parentElement;
+  td.innerHTML=`<select style="width:220px" onchange="if(this.value)g2Link(${doc},Number(this.value))"><option value="">Choose your invoice…</option>${C.map(c=>`<option value="${c.id}">${esc(c.label)}</option>`).join("")}</select>`;
+});
+const openReportAt=(n,period)=>{const[y,m]=period.split("-").map(Number),last=new Date(y,m,0).getDate();RHIST=[];RQ={...RQ,name:n,end:`${period}-${String(last).padStart(2,"0")}`};TAB="reports";start()};
 
 /* ---------- orders: sales / purchase orders, delivery / receipt notes ---------- */
 let OL=[], OEDIT=null, OPEN_ORD=null, ODRAFT=null, ORDF={kind:"",pending:true};

@@ -11,7 +11,7 @@ import tempfile
 import threading
 from calendar import monthrange
 
-from .. import auth, backup, db, gst_returns, orders, reports, tally_xml, tds
+from .. import auth, backup, db, gst_returns, gstr2b, orders, reports, tally_xml, tds
 from ..accounting import INVOICE_KINDS, Books, CashLimitError, display_date, parse_date
 from ..bank_import import StatementError, check_consistency, parse_statement_ex
 from ..gst import GST_RATES, STATES
@@ -397,6 +397,50 @@ class Api:
         data = invoice_pdf(b, vid)
         name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (v["ref"] or f"{v['number']}"))
         return ("application/pdf", data, f"invoice_{name}.pdf")
+
+    # ---- GSTR-2B reconciliation --------------------------------------------------
+    def gstr2b_list(self, q, body, raw):
+        return [{**i, "period_text": f"{i['period'][5:]}-{i['period'][:4]}"} for i in gstr2b.imports(self._b())]
+
+    def gstr2b_import(self, q, body, raw):
+        if not raw:
+            raise ApiError("Choose the GSTR-2B JSON file you downloaded from the GST portal")
+        b = self._b()
+        imp = gstr2b.import_file(b, raw, q.get("filename") or "gstr2b.json", replace=q.get("replace") == "1")
+        row = [i for i in gstr2b.imports(b) if i["id"] == imp][0]
+        return {"id": imp, "period": row["period"], "counts": row["counts"], "skipped": row["skipped"], "total": row["total"]}
+
+    def gstr2b_rows(self, q, body, raw):
+        period = q.get("period") or ""
+        out = []
+        for t in gstr2b.rows(self._b(), period):
+            x = t["book"]
+            out.append({"doc_id": t["doc_id"], "status": t["status"], "supplier": t["supplier"], "ctin": t["ctin"],
+                        "number": t["number"], "kind": t["kind"], "date": display_date(t["date"]),
+                        "taxable": fmt(t["taxable"]) if t["doc_id"] else "", "tax": fmt(t["tax"]) if t["doc_id"] else "",
+                        "itc": t["itc"], "note": t["note"],
+                        "book": {"id": x["id"], "ref": x["ref"], "taxable": fmt(x["taxable"]), "tax": fmt(x["tax"])} if x else None})
+        return out
+
+    def gstr2b_candidates(self, q, body, raw):
+        return [{"id": c["id"], "label": f"{c['ref']} · {c['party']} · {display_date(c['date'])} · taxable {fmt(c['taxable'])}"
+                 f"{'' if c['gstin'] else ' (supplier has no GSTIN)'}"} for c in gstr2b.candidates(self._b(), _int(q.get("doc_id")))]
+
+    def gstr2b_link(self, q, body, raw):
+        gstr2b.link(self._b(), _int(body.get("doc_id")), _int(body.get("voucher_id"), "invoice"))
+        return {"ok": True}
+
+    def gstr2b_unlink(self, q, body, raw):
+        gstr2b.unlink(self._b(), _int(body.get("doc_id")))
+        return {"ok": True}
+
+    def gstr2b_rematch(self, q, body, raw):
+        gstr2b.rematch(self._b(), _int(body.get("id")))
+        return {"ok": True}
+
+    def gstr2b_delete(self, q, body, raw):
+        gstr2b.delete_import(self._b(), _int(body.get("id")))
+        return {"ok": True}
 
     # ---- TDS / TCS sections ------------------------------------------------------
     def tax_sections(self, q, body, raw):
@@ -797,6 +841,10 @@ ROUTES = {
     ("POST", "/api/invoices/preview"): (Api.invoice_preview, "read"), ("GET", "/api/invoice.pdf"): (Api.invoice_pdf, "read"),
     ("GET", "/api/invoice.html"): (Api.invoice_html, "read"),
     ("GET", "/api/year/preview"): (Api.year_preview, "admin"), ("POST", "/api/year/close"): (Api.year_close, "admin"),
+    ("GET", "/api/gstr2b"): (Api.gstr2b_list, "read"), ("POST", "/api/gstr2b/import"): (Api.gstr2b_import, "write"),
+    ("GET", "/api/gstr2b/rows"): (Api.gstr2b_rows, "read"), ("GET", "/api/gstr2b/candidates"): (Api.gstr2b_candidates, "read"),
+    ("POST", "/api/gstr2b/link"): (Api.gstr2b_link, "write"), ("POST", "/api/gstr2b/unlink"): (Api.gstr2b_unlink, "write"),
+    ("POST", "/api/gstr2b/rematch"): (Api.gstr2b_rematch, "write"), ("POST", "/api/gstr2b/delete"): (Api.gstr2b_delete, "delete"),
     ("GET", "/api/taxsections"): (Api.tax_sections, "read"), ("POST", "/api/taxsections"): (Api.tax_section_save, "admin"),
     ("POST", "/api/taxsections/delete"): (Api.tax_section_delete, "admin"),
     ("GET", "/api/orders"): (Api.orders_list, "read"), ("GET", "/api/orders/get"): (Api.order_get, "read"),
@@ -833,6 +881,8 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
+    "/api/gstr2b/import": "GSTR-2B imported", "/api/gstr2b/link": "GSTR-2B document matched by hand",
+    "/api/gstr2b/unlink": "GSTR-2B match removed", "/api/gstr2b/delete": "GSTR-2B import deleted",
     "/api/taxsections": "TDS / TCS section saved", "/api/taxsections/delete": "TDS / TCS section deleted",
     "/api/orders": "Order added", "/api/orders/update": "Order edited", "/api/orders/close": "Order closed or reopened",
     "/api/orders/delete": "Order deleted", "/api/orders/note": "Delivery / receipt note added",
