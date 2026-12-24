@@ -78,7 +78,7 @@ const fyStart=()=>{const d=new Date();const y=d.getMonth()>=3?d.getFullYear():d.
 let META={}, TAB="masters", ME=null;
 const ROLE={admin:["read","write","delete","admin"],accountant:["read","write","delete"],viewer:["read"]};
 const can=p=>!!ME&&ROLE[ME.role].includes(p);
-const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["reports","Reports & GST"],["admin","Admin"]];
+const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["inventory","Inventory"],["reports","Reports & GST"],["admin","Admin"]];
 
 async function api(path,body,raw){
   const o={headers:{"X-EasyTally":"1"}};
@@ -147,7 +147,7 @@ const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value
 const switchCompany=guard(async()=>{await api("/api/company/close",{});resetState();await start()});
 const quit=async()=>{if(!confirm("Quit EasyTally? Your data is saved."))return;try{await api("/api/shutdown",{})}catch{}document.body.innerHTML='<p style="padding:40px">EasyTally has stopped. You can close this tab. Start it again from the Start menu.</p>'};
 function go(t){TAB=t;start()}
-const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,reports,admin}[TAB])()});
+const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,inventory,reports,admin}[TAB])()});
 
 const KIND_LABEL={"Sales":"Tax Invoice (GST Sale)","Purchase":"Purchase","Credit Note":"Credit Note","Debit Note":"Debit Note"};
 // GST % choices: the current slabs, plus the item's own older rate if it still carries one (shown as "(old)").
@@ -185,9 +185,10 @@ async function masters(){
    ${W?`<div class="grid"><div><label>Item name</label><input id="in"></div><div><label>Unit</label><input id="iu" value="Nos"></div>
    <div><label>HSN / SAC</label><input id="ih"></div><div><label>GST %</label><select id="ir">${sopts(META.gst_rates.map(String),"18")}</select></div>
    <div><label>Opening qty</label><input id="iq" value="0"></div><div><label>Opening value</label><input id="iv" value="0"></div>
+   <div><label>Reorder level <span class="muted">(0 = none)</span></label><input id="irl" value="0" inputmode="decimal"></div>
    <div style="grid-column:span 2"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="isv" style="width:auto"> This is a service (freight, packing, labour…): taxed on invoices but no stock</label></div></div>
    <div class="row"><button class="b p" onclick="addItem()">Add item</button></div><br>`:""}
-   ${table(["Item","Unit","HSN / SAC","GST %","Open qty","Open value",""],I.map(i=>`<tr><td>${esc(i.name)}${i.is_service?` <span class="muted">(service)</span>`:""}</td><td>${esc(i.unit)}</td><td>${esc(i.hsn)}</td><td>${W?`<select style="width:auto" onchange="setItemRate(${i.id},this.value)">${rateOpts(i.gst_rate)}</select>`:i.gst_rate+"%"}</td><td class="n">${i.is_service?"":i.opening_qty}</td><td class="n">${i.is_service?"":i.opening_value}</td><td>${delBtn("delItem",i.id)}</td></tr>`),[4,5])}</div></div>`;
+   ${table(["Item","Unit","HSN / SAC","GST %","Open qty","Open value","Reorder at",""],I.map(i=>`<tr><td>${esc(i.name)}${i.is_service?` <span class="muted">(service)</span>`:""}</td><td>${esc(i.unit)}</td><td>${esc(i.hsn)}</td><td>${W?`<select style="width:auto" onchange="setItemRate(${i.id},this.value)">${rateOpts(i.gst_rate)}</select>`:i.gst_rate+"%"}</td><td class="n">${i.is_service?"":i.opening_qty}</td><td class="n">${i.is_service?"":i.opening_value}</td><td>${i.is_service?"":W?`<input style="width:80px" value="${i.reorder_level==="0"?"":i.reorder_level}" placeholder="0" onchange="setReorder(${i.id},this.value)">`:i.reorder_level}</td><td>${delBtn("delItem",i.id)}</td></tr>`),[4,5])}</div></div>`;
 }
 // Editing a ledger re-uses the add form: name, GSTIN, state and credit days can change; group and opening balance cannot.
 function editLedger(id){
@@ -199,8 +200,9 @@ function editLedger(id){
 const saveLedger=guard(async()=>{await api("/api/ledgers/update",{id:LEDIT,name:$("#ln").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value});LEDIT=null;toast("Ledger updated");masters()});
 const addLedger=guard(async()=>{await api("/api/ledgers",{name:$("#ln").value,group:$("#lg").value,opening:$("#lo").value,side:$("#ls").value,gstin:$("#lt").value,state:$("#lst").value,credit_days:$("#lcd").value});toast("Ledger added");masters()});
 const delLedger=guard(async id=>{await api("/api/ledgers/delete",{id});masters()});
-const addItem=guard(async()=>{await api("/api/items",{name:$("#in").value,unit:$("#iu").value,hsn:$("#ih").value,gst_rate:$("#ir").value,opening_qty:$("#iq").value,opening_value:$("#iv").value,is_service:$("#isv").checked});toast("Item added");masters()});
+const addItem=guard(async()=>{await api("/api/items",{name:$("#in").value,unit:$("#iu").value,hsn:$("#ih").value,gst_rate:$("#ir").value,opening_qty:$("#iq").value,opening_value:$("#iv").value,is_service:$("#isv").checked,reorder_level:$("#irl").value});toast("Item added");masters()});
 const setItemRate=guard(async(id,r)=>{await api("/api/items/update",{id,gst_rate:r});toast(`GST rate set to ${r}% for new invoices (saved invoices keep theirs)`);masters()});
+const setReorder=guard(async(id,v)=>{await api("/api/items/update",{id,reorder_level:v||"0"});toast("Reorder level saved");masters()});
 const delItem=guard(async id=>{await api("/api/items/delete",{id});masters()});
 
 /* ---------- cash limits ---------- */
@@ -282,11 +284,11 @@ const vSave=guard(async()=>{
 const vDel=guard(async id=>{if(confirm("Delete this voucher?")){await api("/api/vouchers/delete",{ids:[id]});if(VEDIT===id){VEDIT=null;VL=[]}vouchers()}});
 
 /* ---------- invoices, credit & debit notes ---------- */
-let IL=[], ITEMS=[], PARTIES=[], IEDIT=null;
+let IL=[], ITEMS=[], PARTIES=[], IEDIT=null, GODS=[];
 const IDEF={ship_to:"",vehicle_no:"",transporter:"",lr_no:""};
 async function invoices(){
-  const [R,L,I]=await Promise.all([api("/api/invoices"),api("/api/ledgers"),api("/api/items")]);
-  ITEMS=I;PARTIES=L.filter(l=>l.group==="Sundry Debtors"||l.group==="Sundry Creditors");
+  const [R,L,I,G]=await Promise.all([api("/api/invoices"),api("/api/ledgers"),api("/api/items"),api("/api/godowns")]);
+  GODS=G;ITEMS=I;PARTIES=L.filter(l=>l.group==="Sundry Debtors"||l.group==="Sundry Creditors");
   const W=can("write");
   $("#main").innerHTML=`${W?`<div class="card"><h3>${IEDIT?"Edit document":"New Tax Invoice (GST sale) / note"}</h3>
    <div class="grid"><div><label>Type</label><select id="ik" onchange="iPrev()" ${IEDIT?"disabled":""}>${opts(META.invoice_kinds.map(k=>({k,t:KIND_LABEL[k]||k})),"k","t","Sales")}</select></div>
@@ -297,7 +299,11 @@ async function invoices(){
    <div><label>Qty</label><input id="iqq" value="1"></div><div><label>Rate</label><input id="irt" inputmode="decimal"></div>
    <div><label>Discount %</label><input id="idp" inputmode="decimal" placeholder="0" oninput="if(this.value)$('#ida').value=''"></div>
    <div><label>or Discount ₹</label><input id="ida" inputmode="decimal" placeholder="0" oninput="if(this.value)$('#idp').value=''"></div>
-   <div><label>GST %</label><select id="ig">${rateOpts(18)}</select></div><div><button class="b" onclick="iAdd()">Add item</button></div></div>
+   <div><label>GST %</label><select id="ig">${rateOpts(18)}</select></div>
+   ${G.length>1?`<div><label>Godown</label><select id="igd">${opts(G,"id","name",G[0].id)}</select></div>`:""}
+   <div><label>Batch <span class="muted">(optional)</span></label><input id="ibt" placeholder="batch no."></div>
+   <div><label>Expiry</label><input type="date" id="iex"></div>
+   <div><button class="b" onclick="iAdd()">Add item</button></div></div>
    <div id="ilines"></div>
    <details style="margin-top:10px" id="iopt"><summary class="muted" style="cursor:pointer">Terms, place of supply, rounding and shipping details</summary>
     <div class="grid" style="margin-top:8px"><div><label>Credit days <span class="muted" id="icdh"></span></label><input id="icd" inputmode="numeric" placeholder="from party"></div>
@@ -322,7 +328,9 @@ function iParty(){
 function iAdd(){
   if(!$("#ii").value)return toast("Choose an item",true);
   if(!(parseFloat($("#iqq").value)>0))return toast("Enter a valid quantity",true);
-  IL.push({item_id:$("#ii").value,qty:$("#iqq").value,rate:$("#irt").value||"0",gst_rate:$("#ig").value,disc_pct:$("#idp").value,disc_amt:$("#ida").value});
+  IL.push({item_id:$("#ii").value,qty:$("#iqq").value,rate:$("#irt").value||"0",gst_rate:$("#ig").value,disc_pct:$("#idp").value,disc_amt:$("#ida").value,
+    godown_id:$("#igd")?$("#igd").value:"",batch_no:$("#ibt").value,expiry:$("#iex").value});
+  $("#ibt").value="";$("#iex").value="";
   $("#ii").value="";$("#iqq").value="1";$("#irt").value="";$("#idp").value="";$("#ida").value="";iItem();iPrev();
 }
 // Invoice-level options read from the form (blank credit days = use the party's default).
@@ -337,13 +345,15 @@ const iPrev=guard(async()=>{
   if(!IL.length||!$("#ip").value){el.innerHTML="";$("#itot").textContent=IL.length?"Select a party to see GST":"";return}
   const p=await api("/api/invoices/preview",{kind:$("#ik").value,party_id:$("#ip").value,lines:IL,...iOpts()});
   const hasD=p.lines.some(l=>l.discount!=="0.00");
-  el.innerHTML=table(["Item","Qty","Rate",...(hasD?["Discount"]:[]),"GST %","Taxable","CGST","SGST","IGST",""],p.lines.map((l,i)=>`<tr><td>${esc(ITEMS.find(x=>String(x.id)===String(l.item_id)).name)}</td><td class="n">${l.qty}</td><td class="n">${l.rate}</td>${hasD?`<td class="n">${l.discount==="0.00"?"":l.discount+(IL[i].disc_pct?` (${IL[i].disc_pct}%)`:"")}</td>`:""}<td><select style="width:auto" onchange="IL[${i}].gst_rate=this.value;iPrev()">${rateOpts(l.gst_rate)}</select></td><td class="n">${l.taxable}</td><td class="n">${l.cgst}</td><td class="n">${l.sgst}</td><td class="n">${l.igst}</td><td><button class="b d" onclick="IL.splice(${i},1);iPrev()">Remove</button></td></tr>`),hasD?[1,2,3,5,6,7,8]:[1,2,4,5,6,7]);
+  const stockTxt=l=>[GODS.length>1&&l.godown_id&&l.godown_id!==String(GODS[0].id)?(GODS.find(g=>String(g.id)===String(l.godown_id))||{}).name:"",l.batch_no?"batch "+l.batch_no:"",l.expiry?"exp "+l.expiry.split("-").reverse().join("-"):""].filter(Boolean).join(", ");
+  const hasS=IL.some(l=>stockTxt(l));
+  el.innerHTML=table(["Item","Qty","Rate",...(hasD?["Discount"]:[]),"GST %","Taxable","CGST","SGST","IGST",...(hasS?["Stock"]:[]),""],p.lines.map((l,i)=>`<tr><td>${esc(ITEMS.find(x=>String(x.id)===String(l.item_id)).name)}</td><td class="n">${l.qty}</td><td class="n">${l.rate}</td>${hasD?`<td class="n">${l.discount==="0.00"?"":l.discount+(IL[i].disc_pct?` (${IL[i].disc_pct}%)`:"")}</td>`:""}<td><select style="width:auto" onchange="IL[${i}].gst_rate=this.value;iPrev()">${rateOpts(l.gst_rate)}</select></td><td class="n">${l.taxable}</td><td class="n">${l.cgst}</td><td class="n">${l.sgst}</td><td class="n">${l.igst}</td>${hasS?`<td class="muted">${esc(stockTxt(IL[i]))}</td>`:""}<td><button class="b d" onclick="IL.splice(${i},1);iPrev()">Remove</button></td></tr>`),hasD?[1,2,3,5,6,7,8]:[1,2,4,5,6,7]);
   $("#itot").textContent=`Taxable ${p.taxable}  CGST ${p.cgst}  SGST ${p.sgst}  IGST ${p.igst}`+(p.round_off!=="0.00"?`  Round off ${p.round_off}`:"")+`  TOTAL ${p.total}  (${p.intra_state?"intra-state":"inter-state"})`;
 });
 const iEdit=guard(async id=>{
   const v=await api("/api/voucher?id="+id);if(!v.invoice)throw new Error("Not an invoice");
   const inv=v.invoice;
-  IEDIT=id;IL=inv.lines.map(l=>({item_id:String(l.item_id),qty:l.qty,rate:l.rate,gst_rate:l.gst_rate,disc_pct:l.disc_pct||"",disc_amt:l.disc_amt||""}));
+  IEDIT=id;IL=inv.lines.map(l=>({item_id:String(l.item_id),qty:l.qty,rate:l.rate,gst_rate:l.gst_rate,disc_pct:l.disc_pct||"",disc_amt:l.disc_amt||"",godown_id:l.godown_id?String(l.godown_id):"",batch_no:l.batch_no||"",expiry:l.expiry||""}));
   TAB="invoices";await start();
   $("#ik").value=inv.kind;$("#id").value=v.date;$("#ip").value=String(inv.party_id);$("#ir").value=v.ref;
   $("#icd").value=inv.credit_days||"";$("#ipos").value=inv.pos||"";$("#iro").value=inv.round_off?"1":"";
@@ -673,6 +683,42 @@ const rcMark=guard(async cleared=>{
 const rcAuto=guard(async()=>{const r=await api("/api/recon/auto",{ledger_id:RC.ledger});toast(r.matched?`${r.matched} entr${r.matched===1?"y":"ies"} matched with the statement`:"Nothing new matched (import the statement on the Bank Statements tab first)");recon()});
 const rcBrs=()=>{RHIST=[];RQ={...RQ,name:"Bank Reconciliation",ledger:RC.ledger,end:RC.end};TAB="reports";start()};
 
+/* ---------- inventory: godowns, stock journal, batches ---------- */
+const inventory=guard(async()=>{
+  const [G,I,M]=await Promise.all([api("/api/godowns"),api("/api/items"),api("/api/stock/moves")]),W=can("write");
+  const goods=I.filter(i=>!i.is_service),gd=(id,sel)=>opts(G,"id","name",sel);
+  const rep=n=>`<button class="b" onclick="openReport('${n}')">${n}</button>`;
+  $("#main").innerHTML=`<div class="card"><h3>Inventory reports</h3><div class="row" style="margin-top:0">${["Godown-wise Stock","Batch Summary","Expiry Report","Reorder Report","Stock Summary"].map(rep).join("")}</div>
+   <p class="muted" style="margin:8px 0 0">Valuation is weighted-average cost. Set a reorder level on an item (Masters) to see it in the Reorder Report; use the batch and expiry boxes on purchase invoices to track batches.</p></div>
+  <div class="two"><div class="card"><h3>Godowns</h3>
+   ${W?`<div class="grid"><div><label>New godown</label><input id="gn" placeholder="e.g. Pune Depot"></div><div class="row" style="margin:0"><button class="b p" onclick="addGodown()">Add godown</button></div></div><br>`:""}
+   ${table(["Godown",""],G.map((g,i)=>`<tr><td>${esc(g.name)}${i===0?` <span class="muted">(default)</span>`:""}</td><td>${i&&W?`<button class="b d" onclick="delGodown(${g.id})">Delete</button>`:""}</td></tr>`))}</div>
+  ${W?`<div class="card"><h3>Opening batch</h3><p class="muted" style="margin-top:0">Label part of an item's opening stock with a batch and expiry date.</p>
+   <div class="grid"><div><label>Item</label><select id="obi">${opts(goods,"id","name","","Select…")}</select></div><div><label>Batch</label><input id="obb"></div>
+   <div><label>Qty</label><input id="obq" inputmode="decimal"></div><div><label>Expiry</label><input type="date" id="obe"></div>
+   <div class="row" style="margin:0"><button class="b p" onclick="addOpenBatch()">Add</button></div></div></div>`:""}</div>
+  ${W?`<div class="two"><div class="card"><h3>Transfer between godowns</h3><div class="grid">
+   <div><label>Date</label><input type="date" id="td" value="${today()}"></div><div><label>Item</label><select id="ti">${opts(goods,"id","name","","Select…")}</select></div>
+   <div><label>Qty</label><input id="tq" inputmode="decimal"></div><div><label>From</label><select id="tf">${gd(G,G[0]&&G[0].id)}</select></div>
+   <div><label>To</label><select id="tt">${opts(G,"id","name",G[1]?G[1].id:"")}</select></div><div style="grid-column:span 2"><label>Narration</label><input id="tn"></div>
+   <div class="row" style="margin:0"><button class="b p" onclick="doTransfer()">Transfer</button></div></div>
+   <p class="muted" style="margin:8px 0 0">A transfer moves quantity only: no accounting entry, no change in value.</p></div>
+  <div class="card"><h3>Stock adjustment (damage, loss, found, count correction)</h3><div class="grid">
+   <div><label>Date</label><input type="date" id="ad" value="${today()}"></div><div><label>Item</label><select id="ai">${opts(goods,"id","name","","Select…")}</select></div>
+   <div><label>Qty (− to remove)</label><input id="aq" inputmode="decimal" placeholder="-2"></div><div><label>Godown</label><select id="ag">${gd(G)}</select></div>
+   <div><label>Batch</label><input id="ab"></div><div><label>Reason</label><input id="an"></div>
+   <div class="row" style="margin:0"><button class="b p" onclick="doAdjust()">Save adjustment</button></div></div>
+   <p class="muted" style="margin:8px 0 0">Valued at the item's average cost, so a loss lowers closing stock and profit.</p></div></div>`:""}
+  <div class="card"><h3>Stock journal</h3>${table(["Date","Type","No.","Item","Qty","Godown","To","Batch","Narration",""],M.map(m=>`<tr><td>${m.date}</td><td>${m.kind}</td><td>${m.number}</td><td>${esc(m.item)}</td><td class="n${Number(m.qty)<0?" red":""}">${m.qty}</td><td>${esc(m.godown)}</td><td>${esc(m.to_godown)}</td><td>${esc(m.batch_no)}</td><td>${esc(m.narration)}</td><td>${W?delBtn("delMove",m.id):""}</td></tr>`),[4])}</div>`;
+});
+const openReport=n=>{RHIST=[];RQ={...RQ,name:n,end:today()};TAB="reports";start()};
+const addGodown=guard(async()=>{await api("/api/godowns",{name:$("#gn").value});toast("Godown added");inventory()});
+const delGodown=guard(async id=>{if(confirm("Delete this godown?")){await api("/api/godowns/delete",{id});inventory()}});
+const doTransfer=guard(async()=>{await api("/api/stock/transfer",{date:$("#td").value,item_id:$("#ti").value,qty:$("#tq").value,from_id:$("#tf").value,to_id:$("#tt").value,narration:$("#tn").value});toast("Stock transferred");inventory()});
+const doAdjust=guard(async()=>{await api("/api/stock/adjust",{date:$("#ad").value,item_id:$("#ai").value,qty:$("#aq").value,godown_id:$("#ag").value,batch_no:$("#ab").value,narration:$("#an").value});toast("Adjustment saved");inventory()});
+const delMove=guard(async id=>{if(confirm("Delete this stock journal entry?")){await api("/api/stock/moves/delete",{id});inventory()}});
+const addOpenBatch=guard(async()=>{await api("/api/stock/opening_batch",{item_id:$("#obi").value,batch_no:$("#obb").value,qty:$("#obq").value,expiry:$("#obe").value});toast("Opening batch added");inventory()});
+
 /* ---------- admin ---------- */
 async function admin(){
   const [S,U,A]=await Promise.all([api("/api/settings"),api("/api/users"),api("/api/audit")]);
@@ -688,6 +734,7 @@ async function admin(){
    <h3 style="margin:16px 0 6px">Invoices</h3>
    <div class="grid">${f("sip","Sales invoice number prefix (blank = no automatic numbering)",S.invoice_prefix||"")}
    <div><label>Round invoice totals to the whole rupee</label><select id="sri"><option value="0"${S.round_invoices==="1"?"":" selected"}>No</option><option value="1"${S.round_invoices==="1"?" selected":""}>Yes (adds a Round Off line)</option></select></div></div>
+   <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Selling more than is in stock</label><select id="ssc"><option value="off"${S.stock_check==="block"?"":" selected"}>Allow (negative stock is flagged in red on the godown report)</option><option value="block"${S.stock_check==="block"?" selected":""}>Block: sales, debit notes, transfers and write-offs cannot exceed stock in that godown or batch</option></select></div></div>
    <p class="muted">With a prefix such as <b>INV/</b>, a sale saved without a document number gets INV/0001, INV/0002… An invoice can still override rounding on its own form.</p>
    <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Bank details for invoices</label><textarea id="sb">${esc(S.bank_details)}</textarea></div>
    <div style="grid-column:span 2"><label>Terms &amp; conditions</label><textarea id="st">${esc(S.terms)}</textarea></div></div>
@@ -732,7 +779,7 @@ const fyClose=guard(async()=>{
   toast(`Created "${r.name}". Use Switch company to open it.`);admin();
 });
 const fyLock=guard(async()=>{await api("/api/settings",{lock_date:$("#fyl").value});toast($("#fyl").value?"Books locked":"Books unlocked");admin()});
-const saveSettings=guard(async()=>{await api("/api/settings",{name:$("#sn").value,address:$("#sa").value,phone:$("#sp").value,email:$("#se").value,state:$("#ss").value,gstin:$("#sg").value,pan:$("#sx").value,cash_payment_limit:$("#scp").value,cash_receipt_limit:$("#scr").value,cash_limit_mode:$("#scm").value,invoice_prefix:$("#sip").value,round_invoices:$("#sri").value,bank_details:$("#sb").value,terms:$("#st").value});toast("Company details saved");start()});
+const saveSettings=guard(async()=>{await api("/api/settings",{name:$("#sn").value,address:$("#sa").value,phone:$("#sp").value,email:$("#se").value,state:$("#ss").value,gstin:$("#sg").value,pan:$("#sx").value,cash_payment_limit:$("#scp").value,cash_receipt_limit:$("#scr").value,cash_limit_mode:$("#scm").value,invoice_prefix:$("#sip").value,round_invoices:$("#sri").value,stock_check:$("#ssc").value,bank_details:$("#sb").value,terms:$("#st").value});toast("Company details saved");start()});
 const addUser=guard(async()=>{await api("/api/users",{username:$("#nu").value,password:$("#np").value,role:$("#nr").value});toast("User added");admin()});
 const userUpd=guard(async(id,patch)=>{await api("/api/users/update",{id,...patch});toast("Updated");admin()});
 const resetPw=guard(async id=>{const p=prompt("New password (at least 8 characters):");if(p===null)return;await api("/api/users/update",{id,password:p});toast("Password set")});

@@ -259,19 +259,19 @@ class Api:
 
     def items(self, q, body, raw):
         return [{"id": i["id"], "name": i["name"], "unit": i["unit"], "hsn": i["hsn"],
-                 "gst_rate": i["gst_rate"], "is_service": bool(i["is_service"]), "opening_qty": f"{i['opening_qty']:g}",
+                 "gst_rate": i["gst_rate"], "is_service": bool(i["is_service"]), "reorder_level": f"{i['reorder_level']:g}", "opening_qty": f"{i['opening_qty']:g}",
                  "opening_value": fmt(i["opening_value"])} for i in self._b().stock_items()]
 
     def item_add(self, q, body, raw):
         i = self._b().add_stock_item(body.get("name", ""), body.get("unit", "Nos"), body.get("hsn", ""),
                                      _int(body.get("gst_rate", 18), "GST rate"),
                                      body.get("opening_qty") or 0, body.get("opening_value") or "0",
-                                     bool(body.get("is_service")))
+                                     bool(body.get("is_service")), body.get("reorder_level") or 0)
         return {"id": i}
 
     def item_update(self, q, body, raw):
         self._b().update_stock_item(_int(body.get("id")), body.get("name"), body.get("unit"), body.get("hsn"),
-                                    body.get("gst_rate"), body.get("is_service"))
+                                    body.get("gst_rate"), body.get("is_service"), body.get("reorder_level"))
         return {"ok": True}
 
     def item_delete(self, q, body, raw):
@@ -325,7 +325,8 @@ class Api:
     # ---- invoices ----------------------------------------------------------
     def _inv_lines(self, body):
         return [{"item_id": _int(l.get("item_id"), "item"), "qty": l.get("qty"), "rate": l.get("rate") or "0",
-                 "gst_rate": l.get("gst_rate"), "disc_pct": l.get("disc_pct"), "disc_amt": l.get("disc_amt")}
+                 "gst_rate": l.get("gst_rate"), "disc_pct": l.get("disc_pct"), "disc_amt": l.get("disc_amt"),
+                 "godown_id": l.get("godown_id"), "batch_no": l.get("batch_no"), "expiry": l.get("expiry")}
                 for l in body.get("lines", [])]
 
     @staticmethod
@@ -382,6 +383,41 @@ class Api:
         data = invoice_pdf(b, vid)
         name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (v["ref"] or f"{v['number']}"))
         return ("application/pdf", data, f"invoice_{name}.pdf")
+
+    # ---- inventory: godowns, stock journal, batches ---------------------------
+    def godowns(self, q, body, raw):
+        return [{"id": g["id"], "name": g["name"]} for g in self._b().godowns()]
+
+    def godown_add(self, q, body, raw):
+        return {"id": self._b().add_godown(body.get("name", ""))}
+
+    def godown_delete(self, q, body, raw):
+        self._b().delete_godown(_int(body.get("id")))
+        return {"ok": True}
+
+    def stock_moves(self, q, body, raw):
+        return [{"id": m["id"], "kind": m["kind"], "number": m["number"], "date": display_date(m["date"]), "item": m["item"],
+                 "unit": m["unit"], "qty": f"{m['qty']:g}", "godown": m["godown"], "to_godown": m["to_godown"] or "",
+                 "batch_no": m["batch_no"], "narration": m["narration"]} for m in self._b().stock_moves()]
+
+    def stock_transfer(self, q, body, raw):
+        return {"id": self._b().add_stock_transfer(body.get("date", ""), _int(body.get("item_id"), "item"), body.get("qty"),
+                                                   _int(body.get("from_id"), "godown"), _int(body.get("to_id"), "godown"),
+                                                   body.get("narration", ""))}
+
+    def stock_adjust(self, q, body, raw):
+        return {"id": self._b().add_stock_adjustment(body.get("date", ""), _int(body.get("item_id"), "item"), body.get("qty"),
+                                                     _int(body.get("godown_id"), "godown"), body.get("batch_no", ""),
+                                                     body.get("narration", ""))}
+
+    def stock_move_delete(self, q, body, raw):
+        self._b().delete_stock_move(_int(body.get("id")))
+        return {"ok": True}
+
+    def stock_opening_batch(self, q, body, raw):
+        self._b().add_opening_batch(_int(body.get("item_id"), "item"), body.get("batch_no", ""), body.get("qty"),
+                                    body.get("expiry", ""))
+        return {"ok": True}
 
     # ---- financial year ----------------------------------------------------
     def year_preview(self, q, body, raw):
@@ -668,6 +704,11 @@ ROUTES = {
     ("POST", "/api/invoices/preview"): (Api.invoice_preview, "read"), ("GET", "/api/invoice.pdf"): (Api.invoice_pdf, "read"),
     ("GET", "/api/invoice.html"): (Api.invoice_html, "read"),
     ("GET", "/api/year/preview"): (Api.year_preview, "admin"), ("POST", "/api/year/close"): (Api.year_close, "admin"),
+    ("GET", "/api/godowns"): (Api.godowns, "read"), ("POST", "/api/godowns"): (Api.godown_add, "write"),
+    ("POST", "/api/godowns/delete"): (Api.godown_delete, "write"),
+    ("GET", "/api/stock/moves"): (Api.stock_moves, "read"), ("POST", "/api/stock/transfer"): (Api.stock_transfer, "write"),
+    ("POST", "/api/stock/adjust"): (Api.stock_adjust, "write"), ("POST", "/api/stock/moves/delete"): (Api.stock_move_delete, "write"),
+    ("POST", "/api/stock/opening_batch"): (Api.stock_opening_batch, "write"),
     ("GET", "/api/recon"): (Api.recon, "read"), ("POST", "/api/recon/set"): (Api.recon_set, "write"),
     ("POST", "/api/recon/auto"): (Api.recon_auto, "write"),
     ("GET", "/api/bank/accounts"): (Api.bank_accounts, "read"), ("GET", "/api/bank/txns"): (Api.bank_txns, "read"),
@@ -692,6 +733,9 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
+    "/api/godowns": "Godown added", "/api/godowns/delete": "Godown deleted", "/api/stock/transfer": "Stock transferred",
+    "/api/stock/adjust": "Stock adjusted", "/api/stock/moves/delete": "Stock journal entry deleted",
+    "/api/stock/opening_batch": "Opening batch added",
     "/api/year/close": "Financial year closed, new year created",
     "/api/recon/set": "Bank reconciliation updated", "/api/recon/auto": "Bank entries auto-matched to statement",
     "/api/ledgers": "Ledger added", "/api/ledgers/update": "Ledger changed", "/api/ledgers/delete": "Ledger deleted", "/api/items": "Stock item added", "/api/items/update": "Stock item changed",
