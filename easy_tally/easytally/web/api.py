@@ -20,6 +20,11 @@ from ..accounting import VOUCHER_TYPES
 from ..money import fmt, fmt_dr_cr
 
 
+def fmt_signed(paise):
+    return ('-' if paise < 0 else '') + fmt(abs(paise))
+
+
+
 class ApiError(Exception):
     def __init__(self, message, status=400, **extra):
         super().__init__(message)
@@ -233,13 +238,20 @@ class Api:
     # ---- masters -----------------------------------------------------------
     def ledgers(self, q, body, raw):
         return [{"id": l["id"], "name": l["name"], "group": l["group_name"],
-                 "opening": fmt_dr_cr(l["opening"]), "gstin": l["gstin"], "state": l["state"]}
+                 "opening": fmt_dr_cr(l["opening"]), "gstin": l["gstin"], "state": l["state"],
+                "credit_days": l["credit_days"]}
                 for l in self._b().ledgers(q.get("group"))]
 
     def ledger_add(self, q, body, raw):
         i = self._b().add_ledger(body.get("name", ""), body.get("group", ""), body.get("opening") or "0",
-                                 body.get("side", "Dr"), body.get("gstin", ""), body.get("state", ""))
+                                 body.get("side", "Dr"), body.get("gstin", ""), body.get("state", ""),
+                                 body.get("credit_days") or 0)
         return {"id": i}
+
+    def ledger_update(self, q, body, raw):
+        self._b().update_ledger(_int(body.get("id")), body.get("name"), body.get("gstin"), body.get("state"),
+                                body.get("credit_days"))
+        return {"ok": True}
 
     def ledger_delete(self, q, body, raw):
         self._b().delete_ledger(_int(body.get("id")))
@@ -247,18 +259,19 @@ class Api:
 
     def items(self, q, body, raw):
         return [{"id": i["id"], "name": i["name"], "unit": i["unit"], "hsn": i["hsn"],
-                 "gst_rate": i["gst_rate"], "opening_qty": f"{i['opening_qty']:g}",
+                 "gst_rate": i["gst_rate"], "is_service": bool(i["is_service"]), "opening_qty": f"{i['opening_qty']:g}",
                  "opening_value": fmt(i["opening_value"])} for i in self._b().stock_items()]
 
     def item_add(self, q, body, raw):
         i = self._b().add_stock_item(body.get("name", ""), body.get("unit", "Nos"), body.get("hsn", ""),
                                      _int(body.get("gst_rate", 18), "GST rate"),
-                                     body.get("opening_qty") or 0, body.get("opening_value") or "0")
+                                     body.get("opening_qty") or 0, body.get("opening_value") or "0",
+                                     bool(body.get("is_service")))
         return {"id": i}
 
     def item_update(self, q, body, raw):
         self._b().update_stock_item(_int(body.get("id")), body.get("name"), body.get("unit"), body.get("hsn"),
-                                    body.get("gst_rate"))
+                                    body.get("gst_rate"), body.get("is_service"))
         return {"ok": True}
 
     def item_delete(self, q, body, raw):
@@ -311,26 +324,41 @@ class Api:
 
     # ---- invoices ----------------------------------------------------------
     def _inv_lines(self, body):
-        return [(_int(l.get("item_id"), "item"), l.get("qty"), l.get("rate") or "0", l.get("gst_rate"))
+        return [{"item_id": _int(l.get("item_id"), "item"), "qty": l.get("qty"), "rate": l.get("rate") or "0",
+                 "gst_rate": l.get("gst_rate"), "disc_pct": l.get("disc_pct"), "disc_amt": l.get("disc_amt")}
                 for l in body.get("lines", [])]
+
+    @staticmethod
+    def _inv_opts(body):
+        """Invoice-level options. round_off: true/false forces it, anything else follows the company setting."""
+        ro = body.get("round_off")
+        return {"pos": body.get("pos") or "", "round_off": ro if isinstance(ro, bool) else None,
+                "credit_days": body.get("credit_days"), "ship_to": body.get("ship_to"),
+                "vehicle_no": body.get("vehicle_no"), "transporter": body.get("transporter"), "lr_no": body.get("lr_no")}
 
     def invoice_preview(self, q, body, raw):
         b = self._b()
-        inv = b.preview_invoice(body.get("kind"), _int(body.get("party_id"), "party"), self._inv_lines(body))
-        return {"intra_state": inv["intra_state"],
+        o = self._inv_opts(body)
+        inv = b.preview_invoice(body.get("kind"), _int(body.get("party_id"), "party"), self._inv_lines(body),
+                                pos=o["pos"], round_off=o["round_off"])
+        return {"intra_state": inv["intra_state"], "pos": inv["pos"],
                 "lines": [{"item_id": l["item_id"], "qty": f"{l['qty']:g}", "rate": fmt(l["rate"]),
-                           "gst_rate": l["gst_rate"], "taxable": fmt(l["taxable"]), "cgst": fmt(l["cgst"]),
+                           "gst_rate": l["gst_rate"], "gross": fmt(l["gross"]), "discount": fmt(l["discount"]),
+                           "taxable": fmt(l["taxable"]), "cgst": fmt(l["cgst"]),
                            "sgst": fmt(l["sgst"]), "igst": fmt(l["igst"])} for l in inv["lines"]],
+                "round_off": fmt_signed(inv["round_off"]),
                 **{k: fmt(inv[k]) for k in ("taxable", "cgst", "sgst", "igst", "total")}}
 
     def invoice_add(self, q, body, raw):
         vid = self._b().add_invoice(body.get("kind"), body.get("date", ""), _int(body.get("party_id"), "party"),
-                                    self._inv_lines(body), ref=body.get("ref", ""))
+                                    self._inv_lines(body), body.get("narration", ""), body.get("ref", ""),
+                                    **self._inv_opts(body))
         return {"id": vid}
 
     def invoice_update(self, q, body, raw):
         self._b().update_invoice(_int(body.get("id")), body.get("date", ""), _int(body.get("party_id"), "party"),
-                                 self._inv_lines(body), ref=body.get("ref", ""))
+                                 self._inv_lines(body), body.get("narration", ""), body.get("ref", ""),
+                                 **self._inv_opts(body))
         return {"ok": True}
 
     def invoices(self, q, body, raw):
@@ -340,7 +368,8 @@ class Api:
                ORDER BY v.date DESC, v.id DESC LIMIT 200""").fetchall()
         return [{"id": r["id"], "date": display_date(r["date"]), "kind": r["kind"], "number": r["number"],
                  "ref": r["ref"], "party": r["pname"], "taxable": fmt(r["taxable"]), "cgst": fmt(r["cgst"]),
-                 "sgst": fmt(r["sgst"]), "igst": fmt(r["igst"]), "total": fmt(r["total"])} for r in rows]
+                 "sgst": fmt(r["sgst"]), "igst": fmt(r["igst"]), "total": fmt(r["total"]),
+                 "due_date": display_date(r["due_date"]) if r["due_date"] else ""} for r in rows]
 
     def invoice_html(self, q, body, raw):
         """The on-screen print preview: the invoice as a printable HTML page (every browser can show and print it)."""
@@ -596,7 +625,7 @@ ROUTES = {
     ("GET", "/api/companies"): (Api.companies, "read"), ("POST", "/api/company/create"): (Api.company_create, "admin"),
     ("POST", "/api/company/open"): (Api.company_open, "read"), ("POST", "/api/company/close"): (Api.company_close, "read"),
     ("GET", "/api/settings"): (Api.settings_get, "read"), ("POST", "/api/settings"): (Api.settings_set, "admin"),
-    ("GET", "/api/ledgers"): (Api.ledgers, "read"), ("POST", "/api/ledgers"): (Api.ledger_add, "write"),
+    ("GET", "/api/ledgers"): (Api.ledgers, "read"), ("POST", "/api/ledgers"): (Api.ledger_add, "write"), ("POST", "/api/ledgers/update"): (Api.ledger_update, "write"),
     ("POST", "/api/ledgers/delete"): (Api.ledger_delete, "delete"),
     ("GET", "/api/items"): (Api.items, "read"), ("POST", "/api/items"): (Api.item_add, "write"),
     ("POST", "/api/items/update"): (Api.item_update, "write"), ("POST", "/api/items/delete"): (Api.item_delete, "delete"),
@@ -629,7 +658,7 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
-    "/api/ledgers": "Ledger added", "/api/ledgers/delete": "Ledger deleted", "/api/items": "Stock item added", "/api/items/update": "Stock item changed",
+    "/api/ledgers": "Ledger added", "/api/ledgers/update": "Ledger changed", "/api/ledgers/delete": "Ledger deleted", "/api/items": "Stock item added", "/api/items/update": "Stock item changed",
     "/api/items/delete": "Stock item deleted", "/api/vouchers": "Voucher added", "/api/vouchers/update": "Voucher edited",
     "/api/vouchers/delete": "Voucher deleted", "/api/invoices": "Invoice added", "/api/invoices/update": "Invoice edited",
     "/api/bank/import": "Bank statement imported", "/api/bank/post": "Bank rows posted",

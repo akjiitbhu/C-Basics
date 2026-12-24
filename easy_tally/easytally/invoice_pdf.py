@@ -66,6 +66,22 @@ def _collect(b: Books, voucher_id: int):
     return v, inv, party, b.settings(), lines
 
 
+def _terms_lines(inv, party, co):
+    """Extra header lines: place of supply, due date and shipping details."""
+    pos = inv["pos"] or party["state"] or co["state"]
+    out = [("Place of supply", _state_text(pos))]
+    if inv["due_date"]:
+        out.append(("Due date", display_date(inv["due_date"]) + (f" ({inv['credit_days']} days)" if inv["credit_days"] else "")))
+    for key, label in (("ship_to", "Ship to"), ("transporter", "Transporter"), ("vehicle_no", "Vehicle no."), ("lr_no", "LR / GR no.")):
+        if inv[key]:
+            out.append((label, inv[key]))
+    return out
+
+
+def _round_off_text(paise):
+    return ("-" if paise < 0 else "") + fmt(abs(paise))
+
+
 HTML_STYLE = """
 @page { size: A4; margin: 12mm; }
 * { box-sizing: border-box; }
@@ -99,21 +115,28 @@ def invoice_html(b: Books, voucher_id: int) -> str:
             seller.append(label + nl(co[key]))
     seller += ["GSTIN: " + e(co["gstin"] or "-"), "State: " + e(_state_text(co["state"]))]
     meta = [f"<b>Invoice no.: {e(v['ref'] or str(v['number']))}</b>", "Date: " + display_date(v["date"]),
-            "Document: " + e(DOC_NAMES.get(kind, kind)) + f" #{v['number']}",
-            "Place of supply: " + e(_state_text(party["state"] or co["state"]))]
+            "Document: " + e(DOC_NAMES.get(kind, kind)) + f" #{v['number']}"]
+    meta += [f"{e(a)}: {e(c)}" for a, c in _terms_lines(inv, party, co)]
     bill = [f"<b>{'Supplier' if kind == 'Purchase' else 'Bill to'}</b>", f"<b>{e(party['name'])}</b>",
             "GSTIN: " + e(party["gstin"] or "Unregistered"), "State: " + e(_state_text(party["state"]))]
     rows = []
+    has_disc = any(l["discount"] for l in lines)
     for n, l in enumerate(lines, 1):
         tax = l["cgst"] + l["sgst"] + l["igst"]
+        disc = ""
+        if has_disc:
+            note = f" ({l['disc_pct']:g}%)" if l["disc_pct"] else ""
+            disc = f"<td class='r'>{fmt(l['discount']) + note if l['discount'] else ''}</td>"
         rows.append(f"<tr><td>{n}</td><td>{e(l['name'])}</td><td>{e(l['hsn'])}</td><td>{l['qty']:g} {e(l['unit'])}</td>"
-                    f"<td class='r'>{fmt(l['rate'])}</td><td class='r'>{fmt(l['taxable'])}</td>"
+                    f"<td class='r'>{fmt(l['rate'])}</td>{disc}<td class='r'>{fmt(l['taxable'])}</td>"
                     f"<td class='r'>{l['gst_rate']}%</td><td class='r'>{fmt(tax)}</td><td class='r'>{fmt(l['taxable'] + tax)}</td></tr>")
     tot = [("Taxable value", fmt(inv["taxable"]))]
     if inv["cgst"] or inv["sgst"]:
         tot += [("CGST", fmt(inv["cgst"])), ("SGST", fmt(inv["sgst"]))]
     if inv["igst"]:
         tot.append(("IGST", fmt(inv["igst"])))
+    if inv["round_off"]:
+        tot.append(("Round off", _round_off_text(inv["round_off"])))
     totals = "".join(f"<tr><td>{a}</td><td class='r'>{c}</td></tr>" for a, c in tot)
     totals += f"<tr class='grand'><td>TOTAL (Rs.)</td><td class='r'>{fmt(inv['total'])}</td></tr>"
     extra = ""
@@ -126,7 +149,7 @@ def invoice_html(b: Books, voucher_id: int) -> str:
 <h1>{e(TITLES.get(kind, kind.upper()))}</h1>{sub}
 <table><tr><td class="box" style="width:58%">{"<br>".join(seller)}</td><td class="box">{"<br>".join(meta)}</td></tr></table>
 <table style="margin-top:-1px"><tr><td class="box">{"<br>".join(bill)}</td></tr></table>
-<table class="items" style="margin-top:12px"><thead><tr><th>#</th><th>Description</th><th>HSN/SAC</th><th>Qty</th><th class="r">Rate</th>
+<table class="items" style="margin-top:12px"><thead><tr><th>#</th><th>Description</th><th>HSN/SAC</th><th>Qty</th><th class="r">Rate</th>{'<th class="r">Discount</th>' if has_disc else ''}
 <th class="r">Taxable</th><th class="r">GST %</th><th class="r">GST Amt</th><th class="r">Amount</th></tr></thead><tbody>{"".join(rows)}</tbody></table>
 <table class="totals">{totals}</table>
 <div class="words">Amount in words: {e(amount_in_words(inv["total"]))}</div>{extra}
@@ -166,8 +189,8 @@ def invoice_pdf(b: Books, voucher_id: int) -> bytes:
     seller.append(P("GSTIN: " + (co["gstin"] or "-")))
     seller.append(P("State: " + _state_text(co["state"])))
     meta = [P("Invoice no.: " + (v["ref"] or f"{v['number']}"), bold), P("Date: " + display_date(v["date"])),
-            P("Document: " + DOC_NAMES.get(inv["kind"], inv["kind"]) + f" #{v['number']}"),
-            P("Place of supply: " + _state_text(party["state"] or co["state"]))]
+            P("Document: " + DOC_NAMES.get(inv["kind"], inv["kind"]) + f" #{v['number']}")]
+    meta += [P(f"{a}: {c}") for a, c in _terms_lines(inv, party, co)]
     top = Table([[seller, meta]], colWidths=[105 * mm, 77 * mm])
     top.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, colors.black), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                              ("LINEAFTER", (0, 0), (0, 0), 0.6, colors.black)]))
@@ -178,15 +201,21 @@ def invoice_pdf(b: Books, voucher_id: int) -> bytes:
     t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, colors.black)]))
     story += [t, Spacer(1, 4 * mm)]
 
-    head = ["#", "Description", "HSN/SAC", "Qty", "Rate", "Taxable", "GST %", "GST Amt", "Amount"]
+    has_disc = any(l["discount"] for l in lines)
+    head = ["#", "Description", "HSN/SAC", "Qty", "Rate"] + (["Discount"] if has_disc else []) + \
+           ["Taxable", "GST %", "GST Amt", "Amount"]
     rows = [[P(h, bold) for h in head]]
     for n, l in enumerate(lines, 1):
         tax = l["cgst"] + l["sgst"] + l["igst"]
-        rows.append([P(n), P(l["name"]), P(l["hsn"]), P(f"{l['qty']:g} {l['unit']}"), P(fmt(l["rate"]), right),
-                     P(fmt(l["taxable"]), right), P(f"{l['gst_rate']}%", right), P(fmt(tax), right),
+        disc = []
+        if has_disc:
+            note = f" ({l['disc_pct']:g}%)" if l["disc_pct"] else ""
+            disc = [P(fmt(l["discount"]) + note if l["discount"] else "", right)]
+        rows.append([P(n), P(l["name"]), P(l["hsn"]), P(f"{l['qty']:g} {l['unit']}"), P(fmt(l["rate"]), right)] + disc +
+                    [P(fmt(l["taxable"]), right), P(f"{l['gst_rate']}%", right), P(fmt(tax), right),
                      P(fmt(l["taxable"] + tax), right)])
-    grid = Table(rows, colWidths=[8 * mm, 56 * mm, 20 * mm, 18 * mm, 20 * mm, 22 * mm, 12 * mm, 12 * mm + 4 * mm, 16 * mm],
-                 repeatRows=1)
+    widths = ([8, 50, 18, 16, 18, 20, 20, 11, 15, 16] if has_disc else [8, 56, 20, 18, 20, 22, 12, 16, 16])
+    grid = Table(rows, colWidths=[w * mm for w in widths], repeatRows=1)
     grid.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
                               ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eeeeee")),
                               ("VALIGN", (0, 0), (-1, -1), "TOP")]))
@@ -197,6 +226,8 @@ def invoice_pdf(b: Books, voucher_id: int) -> bytes:
         tot += [["CGST", fmt(inv["cgst"])], ["SGST", fmt(inv["sgst"])]]
     if inv["igst"]:
         tot.append(["IGST", fmt(inv["igst"])])
+    if inv["round_off"]:
+        tot.append(["Round off", _round_off_text(inv["round_off"])])
     tot.append(["TOTAL (Rs.)", fmt(inv["total"])])
     tt = Table([[P(a, bold if a.startswith("TOTAL") else small), P(c, bold if a.startswith("TOTAL") else right)]
                 for a, c in tot], colWidths=[40 * mm, 32 * mm], hAlign="RIGHT")

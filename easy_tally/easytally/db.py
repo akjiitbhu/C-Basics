@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS ledgers (
     group_id INTEGER NOT NULL REFERENCES groups(id),
     opening INTEGER NOT NULL DEFAULT 0,        -- paise, Dr positive / Cr negative
     gstin TEXT NOT NULL DEFAULT '',
-    state TEXT NOT NULL DEFAULT ''             -- 2-digit GST state code
+    state TEXT NOT NULL DEFAULT '',            -- 2-digit GST state code
+    credit_days INTEGER NOT NULL DEFAULT 0     -- default payment terms for invoices to/from this party
 );
 
 CREATE TABLE IF NOT EXISTS vouchers (
@@ -54,7 +55,8 @@ CREATE TABLE IF NOT EXISTS stock_items (
     hsn TEXT NOT NULL DEFAULT '',
     gst_rate INTEGER NOT NULL DEFAULT 18,
     opening_qty REAL NOT NULL DEFAULT 0,
-    opening_value INTEGER NOT NULL DEFAULT 0   -- paise
+    opening_value INTEGER NOT NULL DEFAULT 0,  -- paise
+    is_service INTEGER NOT NULL DEFAULT 0      -- services (freight, packing, labour...) carry GST but no stock
 );
 
 CREATE TABLE IF NOT EXISTS invoices (
@@ -64,7 +66,15 @@ CREATE TABLE IF NOT EXISTS invoices (
     intra_state INTEGER NOT NULL,
     taxable INTEGER NOT NULL,
     cgst INTEGER NOT NULL, sgst INTEGER NOT NULL, igst INTEGER NOT NULL,
-    total INTEGER NOT NULL
+    total INTEGER NOT NULL,                    -- after round-off
+    round_off INTEGER NOT NULL DEFAULT 0,      -- paise added to reach a whole rupee (may be negative)
+    due_date TEXT NOT NULL DEFAULT '',
+    credit_days INTEGER NOT NULL DEFAULT 0,
+    pos TEXT NOT NULL DEFAULT '',              -- place of supply (state code) when it differs from the party's state
+    ship_to TEXT NOT NULL DEFAULT '',
+    vehicle_no TEXT NOT NULL DEFAULT '',
+    transporter TEXT NOT NULL DEFAULT '',
+    lr_no TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS invoice_lines (
@@ -74,8 +84,10 @@ CREATE TABLE IF NOT EXISTS invoice_lines (
     qty REAL NOT NULL,
     rate INTEGER NOT NULL,                     -- paise per unit
     gst_rate INTEGER NOT NULL,
-    taxable INTEGER NOT NULL,
-    cgst INTEGER NOT NULL, sgst INTEGER NOT NULL, igst INTEGER NOT NULL
+    taxable INTEGER NOT NULL,                  -- after discount
+    cgst INTEGER NOT NULL, sgst INTEGER NOT NULL, igst INTEGER NOT NULL,
+    discount INTEGER NOT NULL DEFAULT 0,       -- paise taken off qty x rate
+    disc_pct REAL                              -- the percentage typed, when the discount was given as a percentage
 );
 
 -- Bank statement import: rows are staged here, reviewed, then posted as vouchers.
@@ -189,6 +201,7 @@ DEFAULT_LEDGERS = [
     ("Input SGST", "Duties & Taxes"),
     ("Input IGST", "Duties & Taxes"),
     ("Bank Charges", "Indirect Expenses"),
+    ("Round Off", "Indirect Expenses"),
     ("Interest Received", "Indirect Incomes"),
     ("Suspense A/c", "Suspense A/c"),
 ]
@@ -231,7 +244,7 @@ def connect(path) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def migrate(conn: sqlite3.Connection):
@@ -266,9 +279,29 @@ def migrate(conn: sqlite3.Connection):
             "y0": "REAL NOT NULL DEFAULT 0", "y1": "REAL NOT NULL DEFAULT 0",
             "note": "TEXT NOT NULL DEFAULT ''", "ord": "REAL"})
         conn.execute("UPDATE bank_txns SET ord = id WHERE ord IS NULL")
+    if version < 3:
+        # v3: invoice enhancements
+        _add_columns(conn, "ledgers", {"credit_days": "INTEGER NOT NULL DEFAULT 0"})
+        _add_columns(conn, "stock_items", {"is_service": "INTEGER NOT NULL DEFAULT 0"})
+        _add_columns(conn, "invoices", {
+            "round_off": "INTEGER NOT NULL DEFAULT 0", "due_date": "TEXT NOT NULL DEFAULT ''",
+            "credit_days": "INTEGER NOT NULL DEFAULT 0", "pos": "TEXT NOT NULL DEFAULT ''",
+            "ship_to": "TEXT NOT NULL DEFAULT ''", "vehicle_no": "TEXT NOT NULL DEFAULT ''",
+            "transporter": "TEXT NOT NULL DEFAULT ''", "lr_no": "TEXT NOT NULL DEFAULT ''"})
+        _add_columns(conn, "invoice_lines", {"discount": "INTEGER NOT NULL DEFAULT 0", "disc_pct": "REAL"})
     _ensure_groups(conn)
+    _ensure_ledgers(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
+
+
+def _ensure_ledgers(conn):
+    """Add default ledgers that older files lack (currently 'Round Off'). Never touches existing ones."""
+    groups = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM groups")}
+    have = {r["name"] for r in conn.execute("SELECT name FROM ledgers")}
+    for lname, gname in DEFAULT_LEDGERS:
+        if lname not in have and gname in groups:
+            conn.execute("INSERT INTO ledgers(name, group_id) VALUES (?,?)", (lname, groups[gname]))
 
 
 def _add_columns(conn, table, columns):

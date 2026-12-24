@@ -1,13 +1,14 @@
 """Core double-entry bookkeeping engine: masters, vouchers, invoices, bank staging."""
 import hashlib
+from decimal import ROUND_HALF_UP, Decimal
 import uuid
 import re
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import db
-from .gst import GST_RATES, RATE_ERROR, compute_gst, is_intra_state
+from .gst import GST_RATES, RATE_ERROR, STATES, compute_gst, is_intra_state
 from .money import fmt, to_paise
 
 GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
@@ -62,7 +63,7 @@ def fy_start(today: date = None) -> str:
 VOUCHER_TYPES = ["Payment", "Receipt", "Journal", "Contra"]
 INVOICE_KINDS = ["Sales", "Purchase", "Credit Note", "Debit Note"]
 SETTING_KEYS = ["name", "address", "phone", "email", "state", "gstin", "pan", "bank_details", "terms",
-                "cash_payment_limit", "cash_receipt_limit", "cash_limit_mode"]
+                "cash_payment_limit", "cash_receipt_limit", "cash_limit_mode", "round_invoices", "invoice_prefix"]
 # Cash limits (India): Sec 40A(3) disallows cash payments above Rs 10,000 per person per day; Sec 269ST bars
 # receiving Rs 2,00,000 or more in cash per person per day. A limit is "exceeded" when the amount is GREATER
 # than it, so the receipt default is one paisa below 2 lakh. Both are editable; mode: warn | block | off.
@@ -159,6 +160,10 @@ class Books:
                     raise ValueError("Cash limits cannot be negative")
         if clean.get("cash_limit_mode") and clean["cash_limit_mode"] not in CASH_MODES:
             raise ValueError("Cash limit mode must be warn, block or off")
+        if clean.get("round_invoices") not in (None, "", "0", "1"):
+            raise ValueError("round_invoices must be 0 or 1")
+        if clean.get("invoice_prefix") and not re.fullmatch(r"[A-Za-z0-9/\-]{1,10}", clean["invoice_prefix"]):
+            raise ValueError("Invoice number prefix: up to 10 letters, digits, / or -")
         for k, v in clean.items():
             self.conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (k, v))
         self.conn.commit()
@@ -272,7 +277,17 @@ class Books:
             raise ValueError(f"Unknown group: {name}")
         return row["id"]
 
-    def add_ledger(self, name, group, opening="0", side="Dr", gstin="", state="") -> int:
+    @staticmethod
+    def _credit_days(value) -> int:
+        try:
+            days = int(value or 0)
+        except (TypeError, ValueError):
+            raise ValueError("Credit days must be a whole number")
+        if not 0 <= days <= 365:
+            raise ValueError("Credit days must be between 0 and 365")
+        return days
+
+    def add_ledger(self, name, group, opening="0", side="Dr", gstin="", state="", credit_days=0) -> int:
         name = name.strip()
         if not name:
             raise ValueError("Ledger name is required")
@@ -283,12 +298,30 @@ class Books:
         gstin, state = check_gstin_state(gstin, state)
         try:
             cur = self.conn.execute(
-                "INSERT INTO ledgers(name, group_id, opening, gstin, state) VALUES (?,?,?,?,?)",
-                (name, self.group_id(group), signed, gstin, state))
+                "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days) VALUES (?,?,?,?,?,?)",
+                (name, self.group_id(group), signed, gstin, state, self._credit_days(credit_days)))
         except sqlite3.IntegrityError:
             raise ValueError(f"Ledger '{name}' already exists")
         self.conn.commit()
         return cur.lastrowid
+
+    def update_ledger(self, ledger_id, name=None, gstin=None, state=None, credit_days=None):
+        """Change a ledger's name, GSTIN, state or credit days. (Group and opening balance are left alone.)"""
+        row = self.get_ledger(ledger_id)
+        if not row:
+            raise ValueError("Ledger not found")
+        new_name = (row["name"] if name is None else name).strip()
+        if not new_name:
+            raise ValueError("Ledger name is required")
+        gstin_new, state_new = check_gstin_state(row["gstin"] if gstin is None else gstin,
+                                                 row["state"] if state is None else state)
+        days = row["credit_days"] if credit_days is None else self._credit_days(credit_days)
+        try:
+            self.conn.execute("UPDATE ledgers SET name=?, gstin=?, state=?, credit_days=? WHERE id=?",
+                              (new_name, gstin_new, state_new, days, ledger_id))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"Ledger '{new_name}' already exists")
+        self.conn.commit()
 
     def ledgers(self, group: str = None):
         q = ("SELECT l.*, g.name AS group_name, g.nature FROM ledgers l "
@@ -317,17 +350,18 @@ class Books:
         self.conn.execute("DELETE FROM ledgers WHERE id=?", (ledger_id,))
         self.conn.commit()
 
-    def add_stock_item(self, name, unit="Nos", hsn="", gst_rate=18, opening_qty=0, opening_value="0") -> int:
+    def add_stock_item(self, name, unit="Nos", hsn="", gst_rate=18, opening_qty=0, opening_value="0",
+                       is_service=False) -> int:
         name = name.strip()
         if not name:
             raise ValueError("Item name is required")
         rate = self._check_rate(gst_rate)
         try:
             cur = self.conn.execute(
-                "INSERT INTO stock_items(name, unit, hsn, gst_rate, opening_qty, opening_value) "
-                "VALUES (?,?,?,?,?,?)",
-                (name, unit.strip() or "Nos", hsn.strip(), rate, float(opening_qty),
-                 to_paise(opening_value)))
+                "INSERT INTO stock_items(name, unit, hsn, gst_rate, opening_qty, opening_value, is_service) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (name, unit.strip() or "Nos", hsn.strip(), rate, 0.0 if is_service else float(opening_qty),
+                 0 if is_service else to_paise(opening_value), int(bool(is_service))))
         except sqlite3.IntegrityError:
             raise ValueError(f"Item '{name}' already exists")
         self.conn.commit()
@@ -343,7 +377,7 @@ class Books:
             raise ValueError(RATE_ERROR + " (the 12% and 28% slabs were withdrawn from 22 Sep 2025)")
         return rate
 
-    def update_stock_item(self, item_id, name=None, unit=None, hsn=None, gst_rate=None):
+    def update_stock_item(self, item_id, name=None, unit=None, hsn=None, gst_rate=None, is_service=None):
         """Change an item's details. A new GST rate applies to future invoices only; saved invoices keep theirs."""
         row = self.conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
         if not row:
@@ -351,12 +385,13 @@ class Books:
         new = {"name": (name if name is not None else row["name"]).strip(),
                "unit": ((unit if unit is not None else row["unit"]).strip() or "Nos"),
                "hsn": (hsn if hsn is not None else row["hsn"]).strip(),
-               "gst_rate": row["gst_rate"] if gst_rate in (None, "") else self._check_rate(gst_rate)}
+               "gst_rate": row["gst_rate"] if gst_rate in (None, "") else self._check_rate(gst_rate),
+               "is_service": row["is_service"] if is_service is None else int(bool(is_service))}
         if not new["name"]:
             raise ValueError("Item name is required")
         try:
-            self.conn.execute("UPDATE stock_items SET name=?, unit=?, hsn=?, gst_rate=? WHERE id=?",
-                              (new["name"], new["unit"], new["hsn"], new["gst_rate"], item_id))
+            self.conn.execute("UPDATE stock_items SET name=?, unit=?, hsn=?, gst_rate=?, is_service=? WHERE id=?",
+                              (new["name"], new["unit"], new["hsn"], new["gst_rate"], new["is_service"], item_id))
         except sqlite3.IntegrityError:
             raise ValueError(f"Item '{new['name']}' already exists")
         self.conn.commit()
@@ -453,9 +488,14 @@ class Books:
                                "ON l.id=e.ledger_id WHERE e.voucher_id=? ORDER BY e.id", (voucher_id,))]}
         inv = self.conn.execute("SELECT * FROM invoices WHERE voucher_id=?", (voucher_id,)).fetchone()
         if inv:
-            out["invoice"] = {"kind": inv["kind"], "party_id": inv["party_id"],
+            out["invoice"] = {"kind": inv["kind"], "party_id": inv["party_id"], "pos": inv["pos"],
+                              "round_off": inv["round_off"] / 100, "due_date": inv["due_date"],
+                              "credit_days": inv["credit_days"], "ship_to": inv["ship_to"],
+                              "vehicle_no": inv["vehicle_no"], "transporter": inv["transporter"], "lr_no": inv["lr_no"],
+                              "total": inv["total"] / 100,
                               "lines": [{"item_id": l["item_id"], "name": l["name"], "qty": l["qty"], "rate": l["rate"] / 100,
-                                        "gst_rate": l["gst_rate"]}
+                                        "gst_rate": l["gst_rate"], "disc_pct": l["disc_pct"],
+                                        "disc_amt": (l["discount"] / 100) if (l["disc_pct"] is None and l["discount"]) else None}
                                         for l in self.conn.execute(
                                             "SELECT l.*, i.name FROM invoice_lines l JOIN stock_items i ON i.id = l.item_id "
                                             "WHERE l.voucher_id=? ORDER BY l.id", (voucher_id,))]}
@@ -506,19 +546,36 @@ class Books:
             raise ValueError("Invoice kind must be one of: " + ", ".join(INVOICE_KINDS))
         return plans[kind]
 
-    def preview_invoice(self, kind, party_id, lines):
-        """lines: [(item_id, qty, rate_rupees)]. Returns dict with per-line and total tax figures."""
+    @staticmethod
+    def _norm_line(line):
+        """(item_id, qty, rate[, gst_rate]) or a dict -> (item_id, qty, rate, gst_rate, disc_pct, disc_amt)."""
+        if isinstance(line, dict):
+            return (line.get("item_id"), line.get("qty"), line.get("rate"), line.get("gst_rate"),
+                    line.get("disc_pct"), line.get("disc_amt"))
+        t = tuple(line) + (None,) * (6 - len(line))
+        return t[:6]
+
+    def preview_invoice(self, kind, party_id, lines, pos=None, round_off=None):
+        """Work out an invoice without saving it.
+
+        lines: [(item_id, qty, rate_rupees[, gst_rate])] or dicts that may also carry disc_pct / disc_amt.
+        pos: place of supply (state code) when it differs from the party's state.
+        round_off: True/False to force whole-rupee rounding on or off; None follows the company setting.
+        """
         self._invoice_plan(kind)
         if not lines:
             raise ValueError("Add at least one item")
         party = self.get_ledger(party_id)
         if not party:
             raise ValueError("Select a party")
-        intra = is_intra_state(self.setting("state"), party["state"])
+        place = (pos or "").strip()
+        if place and place not in STATES:
+            raise ValueError("Unknown place of supply")
+        place = place or party["state"]
+        intra = is_intra_state(self.setting("state"), place)
         out_lines, totals = [], dict(taxable=0, cgst=0, sgst=0, igst=0)
-        for line in lines:
-            item_id, qty, rate = line[0], line[1], line[2]
-            chosen = line[3] if len(line) > 3 else None
+        for raw in lines:
+            item_id, qty, rate, chosen, dpct, damt = self._norm_line(raw)
             item = self.conn.execute("SELECT * FROM stock_items WHERE id=?", (item_id,)).fetchone()
             if not item:
                 raise ValueError("Unknown stock item")
@@ -531,14 +588,38 @@ class Books:
             rate_p = to_paise(rate)
             if rate_p < 0:
                 raise ValueError("Rate cannot be negative")
-            taxable = int(round(qty * rate_p))
+            gross = int(round(qty * rate_p))
+            discount, pct_val = 0, None
+            has_pct, has_amt = dpct not in (None, "", 0, "0"), damt not in (None, "", 0, "0", "0.00")
+            if has_pct and has_amt:
+                raise ValueError("Give a discount as a percentage or as an amount, not both")
+            if has_pct:
+                try:
+                    pct = Decimal(str(dpct))
+                except Exception:
+                    raise ValueError("Discount % must be a number")
+                if not 0 <= pct <= 100:
+                    raise ValueError("Discount % must be between 0 and 100")
+                pct_val = float(pct)
+                discount = int((Decimal(gross) * pct / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+            elif has_amt:
+                discount = to_paise(damt)
+                if not 0 <= discount <= gross:
+                    raise ValueError("Discount cannot be more than the value of the line")
+            taxable = gross - discount
             cg, sg, ig = compute_gst(taxable, gst_rate, intra)
-            out_lines.append(dict(item_id=item_id, qty=qty, rate=rate_p, gst_rate=gst_rate,
-                                  taxable=taxable, cgst=cg, sgst=sg, igst=ig))
+            out_lines.append(dict(item_id=item_id, qty=qty, rate=rate_p, gst_rate=gst_rate, gross=gross,
+                                  discount=discount, disc_pct=pct_val, taxable=taxable, cgst=cg, sgst=sg, igst=ig))
             totals["taxable"] += taxable; totals["cgst"] += cg
             totals["sgst"] += sg; totals["igst"] += ig
-        totals["total"] = sum(totals[k] for k in ("taxable", "cgst", "sgst", "igst"))
-        return dict(intra_state=intra, lines=out_lines, **totals)
+        raw_total = sum(totals[k] for k in ("taxable", "cgst", "sgst", "igst"))
+        do_round = (self.setting("round_invoices") == "1") if round_off is None else bool(round_off)
+        rounding = 0
+        if do_round:
+            rounding = int((Decimal(raw_total) / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)) * 100 - raw_total
+        totals["round_off"] = rounding
+        totals["total"] = raw_total + rounding
+        return dict(intra_state=intra, pos=place, lines=out_lines, **totals)
 
     def _invoice_entries(self, kind, party_id, inv):
         main_name, prefix, party_side, other_side = self._invoice_plan(kind)
@@ -547,41 +628,65 @@ class Books:
         for tax in ("cgst", "sgst", "igst"):
             if inv[tax]:
                 entries.append((self.ledger_id(f"{prefix} {tax.upper()}"), other_side, inv[tax] / 100))
+        d = inv.get("round_off", 0)
+        if d:       # a positive round-off raises what the party owes, so it sits with the other side; a negative one opposes it
+            entries.append((self.ledger_id("Round Off"), other_side if d > 0 else party_side, abs(d) / 100))
         return entries
 
-    def _write_invoice_rows(self, vid, kind, party_id, inv):
-        self.conn.execute(
-            "INSERT INTO invoices(voucher_id, kind, party_id, intra_state, taxable, cgst, sgst, igst, total)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
-            (vid, kind, party_id, int(inv["intra_state"]), inv["taxable"], inv["cgst"],
-             inv["sgst"], inv["igst"], inv["total"]))
-        self.conn.executemany(
-            "INSERT INTO invoice_lines(voucher_id, item_id, qty, rate, gst_rate, taxable, cgst, sgst, igst)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
-            [(vid, l["item_id"], l["qty"], l["rate"], l["gst_rate"], l["taxable"],
-              l["cgst"], l["sgst"], l["igst"]) for l in inv["lines"]])
+    def _invoice_terms(self, party_id, iso_date, opts):
+        """Due date and shipping details to store with an invoice."""
+        party = self.get_ledger(party_id)
+        days = party["credit_days"] if opts.get("credit_days") in (None, "") else self._credit_days(opts["credit_days"])
+        due = (date.fromisoformat(iso_date) + timedelta(days=days)).isoformat() if days else ""
+        text = lambda k: str(opts.get(k) or "").strip()[:300]
+        return {"credit_days": days, "due_date": due, "pos": (opts.get("pos") or "").strip(),
+                "ship_to": text("ship_to"), "vehicle_no": text("vehicle_no"),
+                "transporter": text("transporter"), "lr_no": text("lr_no")}
 
-    def add_invoice(self, kind, vdate, party_id, lines, narration="", ref="") -> int:
-        """Post a Sales / Purchase invoice or a Credit / Debit Note as a balanced voucher + stock lines."""
-        inv = self.preview_invoice(kind, party_id, lines)
+    def _write_invoice_rows(self, vid, kind, party_id, inv, terms):
+        self.conn.execute(
+            "INSERT INTO invoices(voucher_id, kind, party_id, intra_state, taxable, cgst, sgst, igst, total, round_off,"
+            " due_date, credit_days, pos, ship_to, vehicle_no, transporter, lr_no) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (vid, kind, party_id, int(inv["intra_state"]), inv["taxable"], inv["cgst"], inv["sgst"], inv["igst"],
+             inv["total"], inv["round_off"], terms["due_date"], terms["credit_days"], terms["pos"], terms["ship_to"],
+             terms["vehicle_no"], terms["transporter"], terms["lr_no"]))
+        self.conn.executemany(
+            "INSERT INTO invoice_lines(voucher_id, item_id, qty, rate, gst_rate, taxable, cgst, sgst, igst, discount, disc_pct)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [(vid, l["item_id"], l["qty"], l["rate"], l["gst_rate"], l["taxable"], l["cgst"], l["sgst"], l["igst"],
+              l["discount"], l["disc_pct"]) for l in inv["lines"]])
+
+    def add_invoice(self, kind, vdate, party_id, lines, narration="", ref="", **opts) -> int:
+        """Post a Sales / Purchase invoice or a Credit / Debit Note as a balanced voucher + stock lines.
+
+        Options: pos, round_off, credit_days, ship_to, vehicle_no, transporter, lr_no.
+        A sale saved without a number gets the next one from the company's invoice prefix (if one is set).
+        """
+        inv = self.preview_invoice(kind, party_id, lines, pos=opts.get("pos"), round_off=opts.get("round_off"))
+        terms = self._invoice_terms(party_id, parse_date(vdate), opts)
         try:
             vid = self.add_voucher(kind, vdate, self._invoice_entries(kind, party_id, inv),
                                    narration, ref, _commit=False, cash_check="skip")
-            self._write_invoice_rows(vid, kind, party_id, inv)
+            prefix = self.setting("invoice_prefix")
+            if kind == "Sales" and prefix and not ref.strip():
+                number = self.conn.execute("SELECT number FROM vouchers WHERE id=?", (vid,)).fetchone()["number"]
+                self.conn.execute("UPDATE vouchers SET ref=? WHERE id=?", (f"{prefix}{number:04d}", vid))
+            self._write_invoice_rows(vid, kind, party_id, inv, terms)
             self.conn.commit()
         except Exception:
             self.conn.rollback()
             raise
         return vid
 
-    def update_invoice(self, voucher_id, vdate, party_id, lines, narration="", ref=""):
-        """Replace an invoice's party, items, date and reference. Type and number are kept."""
+    def update_invoice(self, voucher_id, vdate, party_id, lines, narration="", ref="", **opts):
+        """Replace an invoice's party, items, date, reference and options. Type and number are kept."""
         row = self.conn.execute("SELECT kind FROM invoices WHERE voucher_id=?", (voucher_id,)).fetchone()
         if not row:
             raise ValueError("Invoice not found")
         kind = row["kind"]
-        inv = self.preview_invoice(kind, party_id, lines)
+        inv = self.preview_invoice(kind, party_id, lines, pos=opts.get("pos"), round_off=opts.get("round_off"))
         iso = parse_date(vdate)
+        terms = self._invoice_terms(party_id, iso, opts)
         signed = self._signed_entries(self._invoice_entries(kind, party_id, inv))
         try:
             self.conn.execute("UPDATE vouchers SET date=?, narration=?, ref=? WHERE id=?",
@@ -591,7 +696,7 @@ class Books:
                                   [(voucher_id, lid, a) for lid, a in signed])
             self.conn.execute("DELETE FROM invoice_lines WHERE voucher_id=?", (voucher_id,))
             self.conn.execute("DELETE FROM invoices WHERE voucher_id=?", (voucher_id,))
-            self._write_invoice_rows(voucher_id, kind, party_id, inv)
+            self._write_invoice_rows(voucher_id, kind, party_id, inv, terms)
             self.conn.commit()
         except Exception:
             self.conn.rollback()

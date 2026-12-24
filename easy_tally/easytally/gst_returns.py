@@ -42,7 +42,7 @@ def collect(b: Books, start: str, end: str):
         warnings.append("Company state is not set; place of supply cannot be worked out reliably.")
     docs = []
     rows = b.conn.execute(
-        """SELECT v.id, v.date, v.number, v.ref, i.kind, i.party_id, i.intra_state, i.total
+        """SELECT v.id, v.date, v.number, v.ref, i.kind, i.party_id, i.intra_state, i.total, i.pos
            FROM invoices i JOIN vouchers v ON v.id=i.voucher_id
            WHERE v.date BETWEEN ? AND ? ORDER BY v.date, v.id""", (start, end)).fetchall()
     seen = set()
@@ -63,7 +63,7 @@ def collect(b: Books, start: str, end: str):
             """SELECT l.*, s.name, s.hsn, s.unit FROM invoice_lines l JOIN stock_items s ON s.id=l.item_id
                WHERE l.voucher_id=?""", (r["id"],)).fetchall()
         docs.append({"vid": r["id"], "kind": r["kind"], "number": r["number"], "label": label, "date": r["date"],
-                     "party": party["name"], "gstin": gstin, "pos": party["state"] or gstin[:2] or co["state"],
+                     "party": party["name"], "gstin": gstin, "pos": r["pos"] or party["state"] or gstin[:2] or co["state"],
                      "intra": bool(r["intra_state"]), "total": r["total"], "lines": [dict(l) for l in lines]})
     if any(not l["hsn"] for d in docs if d["kind"] in ("Sales", "Credit Note") for l in d["lines"]):
         names = sorted({l["name"] for d in docs if d["kind"] in ("Sales", "Credit Note") for l in d["lines"] if not l["hsn"]})

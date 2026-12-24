@@ -230,6 +230,8 @@ def stock_positions(b: Books, as_on):
     """
     out = []
     for it in b.stock_items():
+        if it["is_service"]:                 # freight, packing, labour...: taxed like goods but never held in stock
+            continue
         q = b.conn.execute(
             """SELECT i.kind, SUM(l.qty) q, SUM(l.taxable) t FROM invoice_lines l
                JOIN invoices i ON i.voucher_id=l.voucher_id JOIN vouchers v ON v.id=i.voucher_id
@@ -323,12 +325,13 @@ def party_bills(b: Books, ledger_id: int, as_on: str):
     elif led["opening"] * sign < 0:
         settle += abs(led["opening"])
     rows = b.conn.execute(
-        """SELECT v.date, v.vtype, v.number, v.ref, e.amount FROM entries e JOIN vouchers v ON v.id=e.voucher_id
+        """SELECT v.id, v.date, v.vtype, v.number, v.ref, e.amount, i.due_date
+           FROM entries e JOIN vouchers v ON v.id=e.voucher_id LEFT JOIN invoices i ON i.voucher_id=v.id
            WHERE e.ledger_id=? AND v.date <= ? ORDER BY v.date, v.id, e.id""", (ledger_id, as_on)).fetchall()
     for x in rows:
         amt = x["amount"] * sign
         if amt > 0:
-            bills.append({"date": x["date"], "amount": amt,
+            bills.append({"date": x["date"], "amount": amt, "vid": x["id"], "due": x["due_date"] or None,
                           "label": x["ref"] or f"{x['vtype']} {x['number']}"})
         else:
             settle += -amt
@@ -364,6 +367,27 @@ def ageing(b: Books, as_on, receivable=True) -> Report:
         for i, v in enumerate([pending] + cells + [advance]):
             tot[i] += v
     r.rows.append(["TOTAL"] + [fmt(v) for v in tot])
+    return r
+
+
+def overdue(b: Books, as_on, receivable=True) -> Report:
+    """Bills past the due date they were saved with (credit days), most overdue first. Bills with no terms are never overdue."""
+    from datetime import date
+    group = "Sundry Debtors" if receivable else "Sundry Creditors"
+    r = Report(f"Overdue {'Receivables' if receivable else 'Payables'} as on {display_date(as_on)}",
+               ["Party", "Bill", "Bill date", "Due date", "Pending", "Days overdue"])
+    today, found = date.fromisoformat(as_on), []
+    for led in b.ledgers(group):
+        for bill in party_bills(b, led["id"], as_on)[0]:
+            if bill.get("due") and bill["due"] < as_on:
+                found.append((led, bill, (today - date.fromisoformat(bill["due"])).days))
+    found.sort(key=lambda t: (-t[2], t[0]["name"], t[1]["date"]))
+    for led, bill, days in found:
+        r.rows.append([led["name"], bill["label"], display_date(bill["date"]), display_date(bill["due"]),
+                       fmt(bill["pending"]), str(days)])
+        r.link(0, "bills", led["id"])
+        r.link(1, "voucher", bill["vid"])
+    r.rows.append(["TOTAL", "", "", "", fmt(sum(t[1]["pending"] for t in found)), ""])
     return r
 
 
@@ -422,6 +446,8 @@ REPORT_CATALOG = [
     ("Stock", "Item-wise Summary", [], False),
     ("Outstanding", "Receivables Ageing", [], True),
     ("Outstanding", "Payables Ageing", [], True),
+    ("Outstanding", "Overdue Receivables", [], True),
+    ("Outstanding", "Overdue Payables", [], True),
     ("Outstanding", "Outstanding Bills", ["ledger"], True),
     ("Controls", "Cash Limit Exceptions", [], False),
 ]
@@ -459,6 +485,10 @@ def run_report(b: Books, name: str, start: str, end: str, ledger_id=None, group=
         return ageing(b, end, True)
     if name == "Payables Ageing":
         return ageing(b, end, False)
+    if name == "Overdue Receivables":
+        return overdue(b, end, True)
+    if name == "Overdue Payables":
+        return overdue(b, end, False)
     if name == "Outstanding Bills":
         if not ledger_id:
             raise ValueError("Choose a customer or supplier ledger for Outstanding Bills.")
