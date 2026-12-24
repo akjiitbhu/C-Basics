@@ -11,7 +11,7 @@ import tempfile
 import threading
 from calendar import monthrange
 
-from .. import auth, backup, db, gst_returns, reports, tally_xml
+from .. import auth, backup, db, gst_returns, orders, reports, tally_xml
 from ..accounting import INVOICE_KINDS, Books, CashLimitError, display_date, parse_date
 from ..bank_import import StatementError, check_consistency, parse_statement_ex
 from ..gst import GST_RATES, STATES
@@ -333,9 +333,12 @@ class Api:
     def _inv_opts(body):
         """Invoice-level options. round_off: true/false forces it, anything else follows the company setting."""
         ro = body.get("round_off")
-        return {"pos": body.get("pos") or "", "round_off": ro if isinstance(ro, bool) else None,
-                "credit_days": body.get("credit_days"), "ship_to": body.get("ship_to"),
-                "vehicle_no": body.get("vehicle_no"), "transporter": body.get("transporter"), "lr_no": body.get("lr_no")}
+        o = {"pos": body.get("pos") or "", "round_off": ro if isinstance(ro, bool) else None,
+             "credit_days": body.get("credit_days"), "ship_to": body.get("ship_to"),
+             "vehicle_no": body.get("vehicle_no"), "transporter": body.get("transporter"), "lr_no": body.get("lr_no")}
+        if "order_id" in body:                       # absent on an edit = keep the existing link
+            o["order_id"] = body.get("order_id")
+        return o
 
     def invoice_preview(self, q, body, raw):
         b = self._b()
@@ -383,6 +386,66 @@ class Api:
         data = invoice_pdf(b, vid)
         name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (v["ref"] or f"{v['number']}"))
         return ("application/pdf", data, f"invoice_{name}.pdf")
+
+    # ---- orders: Sales / Purchase Orders, Delivery / Receipt Notes -------------
+    @staticmethod
+    def _order_json(o, full=False):
+        d = {"id": o["id"], "kind": o["kind"], "number": o["number"], "date": display_date(o["date"]), "iso_date": o["date"],
+             "party_id": o["party_id"], "party": o["party"], "due_date": display_date(o["due_date"]) if o["due_date"] else "",
+             "iso_due": o["due_date"], "ref": o["ref"], "narration": o["narration"], "status": o["status"],
+             "value": fmt(o["value"]), "closed": o["closed"]}
+        if full:
+            d["lines"] = [{"item_id": l["item_id"], "item": l["item"], "unit": l["unit"], "service": l["service"],
+                           "qty": f"{l['qty']:g}", "rate": fmt(l["rate"]).replace(",", ""),
+                           "disc_pct": f"{l['disc_pct']:g}" if l["disc_pct"] else "", "delivered": f"{l['delivered']:g}",
+                           "invoiced": f"{l['invoiced']:g}", "pending_deliver": f"{l['pending_deliver']:g}",
+                           "pending_invoice": f"{l['pending_invoice']:g}"} for l in o["lines"]]
+            d["notes"] = [{**n, "date": display_date(n["date"])} for n in o["notes"]]
+            d["invoices"] = [{"id": i["id"], "kind": i["kind"], "date": display_date(i["date"]), "number": i["number"],
+                              "ref": i["ref"], "total": fmt(i["total"])} for i in o["invoices"]]
+        return d
+
+    def orders_list(self, q, body, raw):
+        return [self._order_json(o) for o in orders.list_orders(self._b(), q.get("kind") or None,
+                                                                only_pending=q.get("pending") == "1")]
+
+    def order_get(self, q, body, raw):
+        return self._order_json(orders.get_order(self._b(), _int(q.get("id"))), full=True)
+
+    @staticmethod
+    def _order_lines(body):
+        return [{"item_id": _int(l.get("item_id"), "item"), "qty": l.get("qty"), "rate": l.get("rate") or "0",
+                 "disc_pct": l.get("disc_pct")} for l in body.get("lines", [])]
+
+    def order_add(self, q, body, raw):
+        return {"id": orders.add_order(self._b(), body.get("kind"), body.get("date", ""), _int(body.get("party_id"), "party"),
+                                       self._order_lines(body), body.get("due_date", ""), body.get("narration", ""),
+                                       body.get("ref", ""))}
+
+    def order_update(self, q, body, raw):
+        orders.update_order(self._b(), _int(body.get("id")), body.get("date", ""), _int(body.get("party_id"), "party"),
+                            self._order_lines(body), body.get("due_date", ""), body.get("narration", ""), body.get("ref", ""))
+        return {"ok": True}
+
+    def order_delete(self, q, body, raw):
+        orders.delete_order(self._b(), _int(body.get("id")))
+        return {"ok": True}
+
+    def order_close(self, q, body, raw):
+        orders.set_closed(self._b(), _int(body.get("id")), bool(body.get("closed", True)))
+        return {"ok": True}
+
+    def order_note(self, q, body, raw):
+        return {"id": orders.add_note(self._b(), _int(body.get("order_id"), "order"), body.get("date", ""),
+                                      [{"item_id": _int(l.get("item_id"), "item"), "qty": l.get("qty")}
+                                       for l in body.get("lines", [])], body.get("narration", ""))}
+
+    def order_note_delete(self, q, body, raw):
+        orders.delete_note(self._b(), _int(body.get("id")))
+        return {"ok": True}
+
+    def order_draft(self, q, body, raw):
+        return orders.invoice_draft(self._b(), _int(q.get("id")))
 
     # ---- inventory: godowns, stock journal, batches ---------------------------
     def godowns(self, q, body, raw):
@@ -704,6 +767,11 @@ ROUTES = {
     ("POST", "/api/invoices/preview"): (Api.invoice_preview, "read"), ("GET", "/api/invoice.pdf"): (Api.invoice_pdf, "read"),
     ("GET", "/api/invoice.html"): (Api.invoice_html, "read"),
     ("GET", "/api/year/preview"): (Api.year_preview, "admin"), ("POST", "/api/year/close"): (Api.year_close, "admin"),
+    ("GET", "/api/orders"): (Api.orders_list, "read"), ("GET", "/api/orders/get"): (Api.order_get, "read"),
+    ("GET", "/api/orders/draft"): (Api.order_draft, "read"), ("POST", "/api/orders"): (Api.order_add, "write"),
+    ("POST", "/api/orders/update"): (Api.order_update, "write"), ("POST", "/api/orders/close"): (Api.order_close, "write"),
+    ("POST", "/api/orders/delete"): (Api.order_delete, "delete"), ("POST", "/api/orders/note"): (Api.order_note, "write"),
+    ("POST", "/api/orders/note/delete"): (Api.order_note_delete, "delete"),
     ("GET", "/api/godowns"): (Api.godowns, "read"), ("POST", "/api/godowns"): (Api.godown_add, "write"),
     ("POST", "/api/godowns/delete"): (Api.godown_delete, "write"),
     ("GET", "/api/stock/moves"): (Api.stock_moves, "read"), ("POST", "/api/stock/transfer"): (Api.stock_transfer, "write"),
@@ -733,6 +801,9 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
+    "/api/orders": "Order added", "/api/orders/update": "Order edited", "/api/orders/close": "Order closed or reopened",
+    "/api/orders/delete": "Order deleted", "/api/orders/note": "Delivery / receipt note added",
+    "/api/orders/note/delete": "Delivery / receipt note deleted",
     "/api/godowns": "Godown added", "/api/godowns/delete": "Godown deleted", "/api/stock/transfer": "Stock transferred",
     "/api/stock/adjust": "Stock adjusted", "/api/stock/moves/delete": "Stock journal entry deleted",
     "/api/stock/opening_batch": "Opening batch added",

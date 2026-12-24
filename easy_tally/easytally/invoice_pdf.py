@@ -63,6 +63,12 @@ def _collect(b: Books, voucher_id: int):
     lines = b.conn.execute(
         """SELECT l.*, i.name, i.hsn, i.unit FROM invoice_lines l JOIN stock_items i ON i.id=l.item_id
            WHERE l.voucher_id=? ORDER BY l.id""", (voucher_id,)).fetchall()
+    inv = dict(inv)
+    inv["order_no"] = ""
+    if inv["order_id"]:
+        from .orders import order_no
+        o = b.conn.execute("SELECT kind, number FROM orders WHERE id=?", (inv["order_id"],)).fetchone()
+        inv["order_no"] = order_no(o["kind"], o["number"]) if o else ""
     return v, inv, party, b.settings(), lines
 
 
@@ -70,6 +76,8 @@ def _terms_lines(inv, party, co):
     """Extra header lines: place of supply, due date and shipping details."""
     pos = inv["pos"] or party["state"] or co["state"]
     out = [("Place of supply", _state_text(pos))]
+    if inv["order_no"]:
+        out.append(("Order no.", inv["order_no"]))
     if inv["due_date"]:
         out.append(("Due date", display_date(inv["due_date"]) + (f" ({inv['credit_days']} days)" if inv["credit_days"] else "")))
     for key, label in (("ship_to", "Ship to"), ("transporter", "Transporter"), ("vehicle_no", "Vehicle no."), ("lr_no", "LR / GR no.")):

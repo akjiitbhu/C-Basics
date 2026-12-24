@@ -480,6 +480,9 @@ REPORT_CATALOG = [
     ("Outstanding", "Overdue Receivables", [], True),
     ("Outstanding", "Overdue Payables", [], True),
     ("Outstanding", "Outstanding Bills", ["ledger"], True),
+    ("Orders", "Pending Sales Orders", [], True),
+    ("Orders", "Pending Purchase Orders", [], True),
+    ("Orders", "Order Register", [], False),
     ("Controls", "Cash Limit Exceptions", [], False),
 ]
 REPORT_NAMES = [n for _, n, _, _ in REPORT_CATALOG]
@@ -512,6 +515,11 @@ def run_report(b: Books, name: str, start: str, end: str, ledger_id=None, group=
         return stock_summary(b, end)
     if name == "Cash Limit Exceptions":
         return cash_exceptions(b, start, end)
+    if name in ("Pending Sales Orders", "Pending Purchase Orders", "Order Register"):
+        from . import orders
+        if name == "Order Register":
+            return orders.order_register(b, start, end)
+        return orders.pending_orders(b, name[8:-1], end)       # "Sales Order" / "Purchase Order"
     if name in ("Godown-wise Stock", "Batch Summary", "Expiry Report", "Reorder Report"):
         from . import inventory
         return {"Godown-wise Stock": inventory.godown_summary, "Batch Summary": inventory.batch_summary,

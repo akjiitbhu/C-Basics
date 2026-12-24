@@ -518,7 +518,7 @@ class Books:
         if inv:
             out["invoice"] = {"kind": inv["kind"], "party_id": inv["party_id"], "pos": inv["pos"],
                               "round_off": inv["round_off"] / 100, "due_date": inv["due_date"],
-                              "credit_days": inv["credit_days"], "ship_to": inv["ship_to"],
+                              "credit_days": inv["credit_days"], "order_id": inv["order_id"], "ship_to": inv["ship_to"],
                               "vehicle_no": inv["vehicle_no"], "transporter": inv["transporter"], "lr_no": inv["lr_no"],
                               "total": inv["total"] / 100,
                               "lines": [{"item_id": l["item_id"], "name": l["name"], "qty": l["qty"], "rate": l["rate"] / 100,
@@ -691,7 +691,20 @@ class Books:
             entries.append((self.ledger_id("Round Off"), other_side if d > 0 else party_side, abs(d) / 100))
         return entries
 
-    def _invoice_terms(self, party_id, iso_date, opts):
+    def _invoice_order(self, kind, party_id, order_id):
+        """Check an invoice may be linked to this order (same side, same party) and return its id."""
+        if order_id in (None, "", 0):
+            return None
+        o = self.conn.execute("SELECT kind, party_id, closed FROM orders WHERE id=?", (order_id,)).fetchone()
+        if not o:
+            raise ValueError("Order not found")
+        if {"Sales Order": "Sales", "Purchase Order": "Purchase"}[o["kind"]] != kind:
+            raise ValueError(f"A {kind} invoice cannot be raised against a {o['kind']}")
+        if o["party_id"] != party_id:
+            raise ValueError("The party must be the same as on the order")
+        return int(order_id)
+
+    def _invoice_terms(self, party_id, iso_date, opts, kind=None):
         """Due date and shipping details to store with an invoice."""
         party = self.get_ledger(party_id)
         days = party["credit_days"] if opts.get("credit_days") in (None, "") else self._credit_days(opts["credit_days"])
@@ -699,15 +712,16 @@ class Books:
         text = lambda k: str(opts.get(k) or "").strip()[:300]
         return {"credit_days": days, "due_date": due, "pos": (opts.get("pos") or "").strip(),
                 "ship_to": text("ship_to"), "vehicle_no": text("vehicle_no"),
-                "transporter": text("transporter"), "lr_no": text("lr_no")}
+                "transporter": text("transporter"), "lr_no": text("lr_no"),
+                "order_id": self._invoice_order(kind, party_id, opts.get("order_id"))}
 
     def _write_invoice_rows(self, vid, kind, party_id, inv, terms):
         self.conn.execute(
             "INSERT INTO invoices(voucher_id, kind, party_id, intra_state, taxable, cgst, sgst, igst, total, round_off,"
-            " due_date, credit_days, pos, ship_to, vehicle_no, transporter, lr_no) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " due_date, credit_days, pos, ship_to, vehicle_no, transporter, lr_no, order_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (vid, kind, party_id, int(inv["intra_state"]), inv["taxable"], inv["cgst"], inv["sgst"], inv["igst"],
              inv["total"], inv["round_off"], terms["due_date"], terms["credit_days"], terms["pos"], terms["ship_to"],
-             terms["vehicle_no"], terms["transporter"], terms["lr_no"]))
+             terms["vehicle_no"], terms["transporter"], terms["lr_no"], terms["order_id"]))
         self.conn.executemany(
             "INSERT INTO invoice_lines(voucher_id, item_id, qty, rate, gst_rate, taxable, cgst, sgst, igst, discount, disc_pct,"
             " godown_id, batch_no, expiry) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -727,11 +741,11 @@ class Books:
     def add_invoice(self, kind, vdate, party_id, lines, narration="", ref="", **opts) -> int:
         """Post a Sales / Purchase invoice or a Credit / Debit Note as a balanced voucher + stock lines.
 
-        Options: pos, round_off, credit_days, ship_to, vehicle_no, transporter, lr_no.
+        Options: pos, round_off, credit_days, ship_to, vehicle_no, transporter, lr_no, order_id (the order it bills).
         A sale saved without a number gets the next one from the company's invoice prefix (if one is set).
         """
         inv = self.preview_invoice(kind, party_id, lines, pos=opts.get("pos"), round_off=opts.get("round_off"))
-        terms = self._invoice_terms(party_id, parse_date(vdate), opts)
+        terms = self._invoice_terms(party_id, parse_date(vdate), opts, kind)
         self._check_lock(parse_date(vdate))
         self._check_stock_for(kind, inv, parse_date(vdate))
         try:
@@ -757,7 +771,9 @@ class Books:
         inv = self.preview_invoice(kind, party_id, lines, pos=opts.get("pos"), round_off=opts.get("round_off"))
         iso = parse_date(vdate)
         self._check_lock(iso, self.conn.execute("SELECT date FROM vouchers WHERE id=?", (voucher_id,)).fetchone()["date"])
-        terms = self._invoice_terms(party_id, iso, opts)
+        if "order_id" not in opts:                       # editing keeps the order link unless told otherwise
+            opts["order_id"] = self.conn.execute("SELECT order_id FROM invoices WHERE voucher_id=?", (voucher_id,)).fetchone()[0]
+        terms = self._invoice_terms(party_id, iso, opts, kind)
         self._check_stock_for(kind, inv, iso, exclude_voucher=voucher_id)
         signed = self._signed_entries(self._invoice_entries(kind, party_id, inv))
         try:

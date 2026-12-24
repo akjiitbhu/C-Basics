@@ -78,7 +78,7 @@ const fyStart=()=>{const d=new Date();const y=d.getMonth()>=3?d.getFullYear():d.
 let META={}, TAB="masters", ME=null;
 const ROLE={admin:["read","write","delete","admin"],accountant:["read","write","delete"],viewer:["read"]};
 const can=p=>!!ME&&ROLE[ME.role].includes(p);
-const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["inventory","Inventory"],["reports","Reports & GST"],["admin","Admin"]];
+const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["orders","Orders"],["inventory","Inventory"],["reports","Reports & GST"],["admin","Admin"]];
 
 async function api(path,body,raw){
   const o={headers:{"X-EasyTally":"1"}};
@@ -141,13 +141,13 @@ async function picker(){
    <div class="row"><input type="file" id="rf" accept=".zip,.db" style="width:auto"><button class="b" onclick="restoreFile('rf')">Restore</button></div>`:""}</div>`;
 }
 // Anything half-finished belongs to one company: never carry it into another one.
-function resetState(){VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
+function resetState(){OL=[];OEDIT=null;OPEN_ORD=null;ODRAFT=null;ORDF={kind:"",pending:true};VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
 const openCo=guard(async s=>{await api("/api/company/open",{slug:s});resetState();await start()});
 const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value,state:$("#cs").value,gstin:$("#cg").value});resetState();await start();toast("Company created. Rate-wise GST ledgers (Output / Input CGST 9%, IGST 18%...) are ready under Duties & Taxes.")});
 const switchCompany=guard(async()=>{await api("/api/company/close",{});resetState();await start()});
 const quit=async()=>{if(!confirm("Quit EasyTally? Your data is saved."))return;try{await api("/api/shutdown",{})}catch{}document.body.innerHTML='<p style="padding:40px">EasyTally has stopped. You can close this tab. Start it again from the Start menu.</p>'};
 function go(t){TAB=t;start()}
-const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,inventory,reports,admin}[TAB])()});
+const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,orders,inventory,reports,admin}[TAB])()});
 
 const KIND_LABEL={"Sales":"Tax Invoice (GST Sale)","Purchase":"Purchase","Credit Note":"Credit Note","Debit Note":"Debit Note"};
 // GST % choices: the current slabs, plus the item's own older rate if it still carries one (shown as "(old)").
@@ -289,11 +289,13 @@ const IDEF={ship_to:"",vehicle_no:"",transporter:"",lr_no:""};
 async function invoices(){
   const [R,L,I,G]=await Promise.all([api("/api/invoices"),api("/api/ledgers"),api("/api/items"),api("/api/godowns")]);
   GODS=G;ITEMS=I;PARTIES=L.filter(l=>l.group==="Sundry Debtors"||l.group==="Sundry Creditors");
-  const W=can("write");
+  const W=can("write"),D=ODRAFT&&!IEDIT?ODRAFT:null;
+  if(D)IL=D.lines.map(l=>({item_id:String(l.item_id),qty:l.qty,rate:l.rate,gst_rate:(ITEMS.find(x=>x.id===l.item_id)||{gst_rate:18}).gst_rate,disc_pct:l.disc_pct,disc_amt:"",godown_id:"",batch_no:"",expiry:""}));
   $("#main").innerHTML=`${W?`<div class="card"><h3>${IEDIT?"Edit document":"New Tax Invoice (GST sale) / note"}</h3>
-   <div class="grid"><div><label>Type</label><select id="ik" onchange="iPrev()" ${IEDIT?"disabled":""}>${opts(META.invoice_kinds.map(k=>({k,t:KIND_LABEL[k]||k})),"k","t","Sales")}</select></div>
+   ${D?`<p class="muted" style="margin:0 0 8px">Raised from <b>${esc(D.number)}</b>: the quantities still to be billed are filled in. Change them if you are billing part of the order. <button class="b" onclick="ODRAFT=null;IL=[];invoices()">Not from this order</button></p>`:""}
+   <div class="grid"><div><label>Type</label><select id="ik" onchange="iPrev()" ${IEDIT?"disabled":""}>${opts(META.invoice_kinds.map(k=>({k,t:KIND_LABEL[k]||k})),"k","t",D?D.kind:"Sales")}</select></div>
    <div><label>Date</label><input type="date" id="id" value="${today()}"></div>
-   <div style="grid-column:span 2"><label>Party (debtor / creditor)</label><select id="ip" onchange="iParty()">${opts(PARTIES,"id","name","","Select party…")}</select></div>
+   <div style="grid-column:span 2"><label>Party (debtor / creditor)</label><select id="ip" onchange="iParty()">${opts(PARTIES,"id","name",D?D.party_id:"","Select party…")}</select></div>
    <div><label>Document no. <span class="muted">(blank = automatic)</span></label><input id="ir"></div></div>
    <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Item / service</label><select id="ii" onchange="iItem()">${opts(I,"id","name","","Select item…")}</select></div>
    <div><label>Qty</label><input id="iqq" value="1"></div><div><label>Rate</label><input id="irt" inputmode="decimal"></div>
@@ -363,10 +365,11 @@ const iEdit=guard(async id=>{
 });
 const iSave=guard(async()=>{
   const body={date:$("#id").value,party_id:$("#ip").value,ref:$("#ir").value,lines:IL,...iOpts()};
+  if(!IEDIT&&ODRAFT)body.order_id=ODRAFT.order_id;
   let id;
   if(IEDIT){await api("/api/invoices/update",{id:IEDIT,...body});id=IEDIT;toast("Document updated")}
   else{id=(await api("/api/invoices",{kind:$("#ik").value,...body})).id;toast("Document saved")}
-  IEDIT=null;IL=[];await invoices();
+  IEDIT=null;IL=[];ODRAFT=null;await invoices();
   invPreview(id);                                           // show / print what was just entered
 });
 const iDel=guard(async id=>{if(confirm("Delete this document?")){await api("/api/vouchers/delete",{ids:[id]});if(IEDIT===id){IEDIT=null;IL=[]}invoices()}});
@@ -682,6 +685,83 @@ const rcMark=guard(async cleared=>{
 });
 const rcAuto=guard(async()=>{const r=await api("/api/recon/auto",{ledger_id:RC.ledger});toast(r.matched?`${r.matched} entr${r.matched===1?"y":"ies"} matched with the statement`:"Nothing new matched (import the statement on the Bank Statements tab first)");recon()});
 const rcBrs=()=>{RHIST=[];RQ={...RQ,name:"Bank Reconciliation",ledger:RC.ledger,end:RC.end};TAB="reports";start()};
+
+/* ---------- orders: sales / purchase orders, delivery / receipt notes ---------- */
+let OL=[], OEDIT=null, OPEN_ORD=null, ODRAFT=null, ORDF={kind:"",pending:true};
+const ST_CLS={"Open":"muted","Partly done":"","Completed":"","Closed":"muted"};
+const orders=guard(async()=>{
+  const [R,L,I]=await Promise.all([api(`/api/orders?kind=${encodeURIComponent(ORDF.kind)}&pending=${ORDF.pending?1:0}`),api("/api/ledgers"),api("/api/items")]),W=can("write");
+  ITEMS=I;
+  const kind=OEDIT?OEDIT.kind:(ORDF.kind||"Sales Order"),grp=kind==="Sales Order"?"Sundry Debtors":"Sundry Creditors";
+  const parties=L.filter(l=>l.group===grp);
+  $("#main").innerHTML=`<div class="card"><h3>Orders</h3>
+   <p class="muted" style="margin-top:0">Orders and delivery / receipt notes are records only: they do not post to the books or move stock. When you raise an invoice from an order, its progress updates by itself.</p>
+   <div class="row" style="margin:0 0 10px"><select id="ofk" style="width:auto" onchange="ORDF.kind=this.value;orders()"><option value="">Sales and purchase orders</option>${["Sales Order","Purchase Order"].map(k=>`<option${ORDF.kind===k?" selected":""}>${k}</option>`).join("")}</select>
+   <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="ofp" ${ORDF.pending?"checked":""} onchange="ORDF.pending=this.checked;orders()" style="width:auto"> Pending only</label>
+   <button class="b" onclick="openReport('Pending Sales Orders')">Pending Sales Orders report</button><button class="b" onclick="openReport('Pending Purchase Orders')">Pending Purchase Orders report</button></div>
+   ${table(["Date","No.","Type","Party","Their ref","Value","Due","Status",""],R.map(o=>`<tr><td>${o.date}</td><td>${o.number}</td><td>${o.kind}</td><td>${esc(o.party)}</td><td>${esc(o.ref)}</td><td class="n">${o.value}</td><td>${o.due_date}</td><td class="${ST_CLS[o.status]}">${o.status}</td><td><button class="b" onclick="ordOpen(${o.id})">Open</button> ${W&&!o.closed&&o.status!=="Completed"?`<button class="b p" onclick="ordInvoice(${o.id})">Create ${o.kind==="Sales Order"?"invoice":"purchase"}</button>`:""}</td></tr>`),[5])}</div>
+  ${OPEN_ORD?`<div class="card" id="ord-detail"></div>`:""}
+  ${W?`<div class="card"><h3>${OEDIT?"Edit "+OEDIT.number:"New order"}</h3>
+   <div class="grid"><div><label>Type</label><select id="ok" ${OEDIT?"disabled":""} onchange="ORDF.kind=this.value;orders()">${["Sales Order","Purchase Order"].map(k=>`<option${k===kind?" selected":""}>${k}</option>`).join("")}</select></div>
+   <div><label>Date</label><input type="date" id="od" value="${OEDIT?OEDIT.iso_date:today()}"></div>
+   <div style="grid-column:span 2"><label>${kind==="Sales Order"?"Customer":"Supplier"}</label><select id="op">${opts(parties,"id","name",OEDIT?OEDIT.party_id:"","Select…")}</select></div>
+   <div><label>Delivery due by</label><input type="date" id="odu" value="${OEDIT?OEDIT.iso_due:""}"></div>
+   <div><label>Their order no.</label><input id="orf" value="${OEDIT?esc(OEDIT.ref):""}"></div></div>
+   <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Item / service</label><select id="oi" onchange="ordItem()">${opts(I,"id","name","","Select item…")}</select></div>
+   <div><label>Qty</label><input id="oq" value="1"></div><div><label>Rate</label><input id="orr" inputmode="decimal"></div>
+   <div><label>Discount %</label><input id="odp" inputmode="decimal" placeholder="0"></div>
+   <div class="row" style="margin:0"><button class="b" onclick="ordAdd()">Add item</button></div></div>
+   <div id="olines" style="margin-top:10px"></div>
+   <div class="row"><button class="b p" onclick="ordSave()">${OEDIT?"Update order":"Save order"}</button><button class="b" onclick="OEDIT=null;OL=[];orders()">${OEDIT?"Cancel edit":"Clear"}</button></div></div>`:""}`;
+  ordLines();
+  if(OPEN_ORD)ordDetail();
+});
+function ordItem(){const it=ITEMS.find(x=>String(x.id)===$("#oi").value);if(it&&!$("#orr").value&&it.rate)$("#orr").value=it.rate}
+function ordLines(){
+  const el=$("#olines");if(!el)return;
+  el.innerHTML=OL.length?table(["Item","Qty","Rate","Disc %",""],OL.map((l,i)=>`<tr><td>${esc((ITEMS.find(x=>String(x.id)===String(l.item_id))||{}).name)}</td><td class="n">${l.qty}</td><td class="n">${l.rate}</td><td class="n">${l.disc_pct||""}</td><td><button class="b d" onclick="OL.splice(${i},1);ordLines()">Remove</button></td></tr>`),[1,2,3]):`<p class="muted">No items yet.</p>`;
+}
+function ordAdd(){
+  if(!$("#oi").value)return toast("Choose an item",true);
+  if(!(parseFloat($("#oq").value)>0))return toast("Enter a valid quantity",true);
+  OL.push({item_id:$("#oi").value,qty:$("#oq").value,rate:$("#orr").value||"0",disc_pct:$("#odp").value});
+  $("#oi").value="";$("#oq").value="1";$("#orr").value="";$("#odp").value="";ordLines();
+}
+const ordSave=guard(async()=>{
+  const body={date:$("#od").value,party_id:$("#op").value,due_date:$("#odu").value,ref:$("#orf").value,lines:OL};
+  if(OEDIT){await api("/api/orders/update",{id:OEDIT.id,...body});toast("Order updated")}
+  else{await api("/api/orders",{kind:$("#ok").value,...body});toast("Order saved")}
+  OEDIT=null;OL=[];await orders();
+});
+const ordOpen=guard(async id=>{OPEN_ORD=id;await orders();document.getElementById("ord-detail").scrollIntoView()});
+const ordDetail=guard(async()=>{
+  const o=await api(`/api/orders/get?id=${OPEN_ORD}`),W=can("write"),sales=o.kind==="Sales Order",noteK=sales?"Delivery":"Receipt";
+  const open=W&&!o.closed&&o.lines.some(l=>!l.service&&Number(l.pending_deliver)>0);
+  $("#ord-detail").innerHTML=`<h3>${o.number} · ${esc(o.party)} <span class="muted">(${o.status})</span></h3>
+   <p class="muted" style="margin-top:0">Dated ${o.date}${o.due_date?`, due ${o.due_date}`:""}${o.ref?`, their ref ${esc(o.ref)}`:""}. Value before GST: <b>${o.value}</b>.${o.narration?" "+esc(o.narration):""}</p>
+   ${table(["Item","Ordered","Rate","Disc %",sales?"Delivered":"Received","Invoiced","Balance to bill",open?`${noteK} now`:""],o.lines.map(l=>`<tr><td>${esc(l.item)}</td><td class="n">${l.qty}</td><td class="n">${l.rate}</td><td class="n">${l.disc_pct}</td><td class="n">${l.service?"":l.delivered}</td><td class="n">${l.invoiced}</td><td class="n">${l.pending_invoice}</td><td>${open?(l.service||Number(l.pending_deliver)<=0?"":`<input class="nq" data-item="${l.item_id}" style="width:90px" inputmode="decimal" placeholder="max ${l.pending_deliver}">`):""}</td></tr>`),[1,2,3,4,5,6])}
+   <div class="row">${open?`<input id="nn" placeholder="${noteK} note narration" style="max-width:260px"><input type="date" id="nd" value="${today()}" style="width:auto"><button class="b p" onclick="ordNote(${o.id})">Save ${noteK} Note</button>`:""}
+   ${W&&!o.closed&&o.status!=="Completed"?`<button class="b p" onclick="ordInvoice(${o.id})">Create ${sales?"invoice":"purchase"}</button>`:""}
+   ${W?`<button class="b" onclick="ordEdit(${o.id})">Edit</button><button class="b" onclick="ordClose(${o.id},${!o.closed})">${o.closed?"Reopen":"Close (cancel the balance)"}</button>`:""}
+   ${delBtn("ordDel",o.id)}<button class="b" onclick="OPEN_ORD=null;orders()">Hide</button></div>
+   ${o.notes.length?`<h3 style="margin-top:16px">${noteK} notes</h3>${table(["Date","No.","Items","Narration",""],o.notes.map(n=>`<tr><td>${n.date}</td><td>${n.number}</td><td>${esc(n.items)}</td><td>${esc(n.narration)}</td><td>${delBtn("ordNoteDel",n.id)}</td></tr>`))}`:""}
+   ${o.invoices.length?`<h3 style="margin-top:16px">Invoices raised</h3>${table(["Date","Type","No.","Ref","Total",""],o.invoices.map(i=>`<tr><td>${i.date}</td><td>${KIND_LABEL[i.kind]||i.kind}</td><td>${i.number}</td><td>${esc(i.ref)}</td><td class="n">${i.total}</td><td><button class="b" onclick="invPreview(${i.id})">Preview / Print</button></td></tr>`),[4])}`:""}`;
+});
+const ordNote=guard(async id=>{
+  const lines=[...document.querySelectorAll(".nq")].filter(e=>e.value.trim()).map(e=>({item_id:e.dataset.item,qty:e.value}));
+  if(!lines.length)return toast("Enter the quantity delivered or received",true);
+  await api("/api/orders/note",{order_id:id,date:$("#nd").value,narration:$("#nn").value,lines});toast("Note saved");orders();
+});
+const ordNoteDel=guard(async id=>{if(confirm("Delete this note?")){await api("/api/orders/note/delete",{id});orders()}});
+const ordClose=guard(async(id,closed)=>{await api("/api/orders/close",{id,closed});orders()});
+const ordDel=guard(async id=>{if(confirm("Delete this order?")){await api("/api/orders/delete",{id});OPEN_ORD=null;orders()}});
+const ordEdit=guard(async id=>{
+  const o=await api(`/api/orders/get?id=${id}`);
+  OEDIT=o;OL=o.lines.map(l=>({item_id:String(l.item_id),qty:l.qty,rate:l.rate,disc_pct:l.disc_pct}));await orders();window.scrollTo(0,document.body.scrollHeight);
+});
+const ordInvoice=guard(async id=>{
+  ODRAFT=await api(`/api/orders/draft?id=${id}`);IEDIT=null;IL=[];TAB="invoices";start();
+});
 
 /* ---------- inventory: godowns, stock journal, batches ---------- */
 const inventory=guard(async()=>{

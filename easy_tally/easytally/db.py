@@ -64,6 +64,41 @@ CREATE TABLE IF NOT EXISTS stock_items (
 );
 
 -- Inventory depth: locations, batches, and the stock journal (transfers and adjustments).
+-- Orders: Sales / Purchase Orders and the Delivery / Receipt Notes against them. They do not post to the books.
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,                        -- 'Sales Order' | 'Purchase Order'
+    number INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    party_id INTEGER NOT NULL REFERENCES ledgers(id),
+    due_date TEXT NOT NULL DEFAULT '',
+    narration TEXT NOT NULL DEFAULT '',
+    ref TEXT NOT NULL DEFAULT '',              -- the party's own order number
+    closed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS order_lines (
+    id INTEGER PRIMARY KEY,
+    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES stock_items(id),
+    qty REAL NOT NULL,
+    rate INTEGER NOT NULL DEFAULT 0,
+    disc_pct REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS order_notes (
+    id INTEGER PRIMARY KEY,
+    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,                        -- 'Delivery Note' | 'Receipt Note'
+    number INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    narration TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS note_lines (
+    id INTEGER PRIMARY KEY,
+    note_id INTEGER NOT NULL REFERENCES order_notes(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES stock_items(id),
+    qty REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS godowns (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE
@@ -110,7 +145,8 @@ CREATE TABLE IF NOT EXISTS invoices (
     ship_to TEXT NOT NULL DEFAULT '',
     vehicle_no TEXT NOT NULL DEFAULT '',
     transporter TEXT NOT NULL DEFAULT '',
-    lr_no TEXT NOT NULL DEFAULT ''
+    lr_no TEXT NOT NULL DEFAULT '',
+    order_id INTEGER REFERENCES orders(id)     -- the Sales / Purchase Order this invoice was raised from
 );
 
 CREATE TABLE IF NOT EXISTS invoice_lines (
@@ -290,7 +326,7 @@ def connect(path) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def migrate(conn: sqlite3.Connection):
@@ -338,6 +374,8 @@ def migrate(conn: sqlite3.Connection):
     if version < 4:
         # v4: bank reconciliation. Everything entered before this existed is left unreconciled.
         _add_columns(conn, "entries", {"bank_date": "TEXT"})
+    if version < 6:
+        _add_columns(conn, "invoices", {"order_id": "INTEGER"})     # the order an invoice was raised from
     if version < 5:
         # v5: inventory depth. Tables come from the schema script; existing items and lines live in the Main Location.
         _add_columns(conn, "stock_items", {"reorder_level": "REAL NOT NULL DEFAULT 0"})
