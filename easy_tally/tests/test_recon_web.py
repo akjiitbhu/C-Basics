@@ -46,7 +46,7 @@ class ReconOverHttp(WebBase):
         self.assertEqual((s, r), (200, {"matched": 0}))
         self.assertIn("Bank reconciliation updated", str(self.c.j("/api/audit")[1]) + "") if self.c.j("/api/recon/set", {"ids": [], "date": ""})[0] == 200 else None
 
-    def test_viewer_can_look_but_not_change(self):
+    def test_recon_viewer_can_look_but_not_change(self):
         self.c.j("/api/users", {"username": "view1", "password": PW, "role": "viewer"})
         v = Client(self.base); v.j("/api/auth/login", {"username": "view1", "password": PW})
         mine = [x["slug"] for x in v.j("/api/companies")[1] if x["name"] == f"Web {self.tag}"][0]

@@ -66,7 +66,7 @@ class ReportPackOverHttp(WebBase):
         self.assertEqual(v["invoice"]["lines"][0]["name"], "Widget")
         self.assertEqual(self.c.j(f"/api/voucher?id={self.pay}")[1]["invoice"], None)
 
-    def test_a_viewer_can_run_and_drill_but_nothing_else(self):
+    def test_report_pack_viewer_can_run_and_drill_but_nothing_else(self):
         self.c.j("/api/users", {"username": "view1", "password": PW, "role": "viewer"})
         v = Client(self.base); v.j("/api/auth/login", {"username": "view1", "password": PW})
         mine = [x["slug"] for x in v.j("/api/companies")[1] if x["name"] == f"Web {self.tag}"][0]
