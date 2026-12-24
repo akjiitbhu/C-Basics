@@ -12,6 +12,13 @@ class Report:
     columns: list
     rows: list = field(default_factory=list)
     red: list = field(default_factory=list)      # per row: column indexes to show in red (may be shorter than rows)
+    links: list = field(default_factory=list)    # per row: {column: [kind, id]} for drill-down (kind: ledger|voucher|group|item|bills)
+
+    def link(self, column, kind, ident):
+        """Make a cell of the most recently added row clickable."""
+        while len(self.links) < len(self.rows):
+            self.links.append({})
+        self.links[len(self.rows) - 1][column] = [kind, ident]
 
     def mark_red(self, columns):
         """Flag columns of the most recently added row."""
@@ -39,6 +46,7 @@ def day_book(b: Books, start, end) -> Report:
         for e in rows:
             r.rows.append([display_date(v["date"]), v["vtype"], v["number"], e["name"],
                            _dr(e["amount"]), _cr(e["amount"]), v["narration"]])
+            r.link(1, "voucher", v["id"]); r.link(2, "voucher", v["id"]); r.link(3, "ledger", e["ledger_id"])
             if e["ledger_id"] in over:                  # cash entry above the limit
                 r.mark_red([4] if e["amount"] > 0 else [5])
     return r
@@ -60,6 +68,12 @@ def ledger_statement(b: Books, ledger_id: int, start, end) -> Report:
         running += row["amount"]
         r.rows.append([display_date(row["date"]), row["vtype"], row["number"], others or led["name"],
                        _dr(row["amount"]), _cr(row["amount"]), fmt_dr_cr(running)])
+        for col in (0, 1, 2):
+            r.link(col, "voucher", row["id"])
+        others_ids = [x["ledger_id"] for x in b.conn.execute(
+            "SELECT DISTINCT ledger_id FROM entries WHERE voucher_id=? AND ledger_id != ?", (row["id"], ledger_id))]
+        if len(others_ids) == 1:
+            r.link(3, "ledger", others_ids[0])
         if led["group_name"] == "Cash-in-Hand":
             signed = [(x["ledger_id"], x["amount"]) for x in b.conn.execute(
                 "SELECT ledger_id, amount FROM entries WHERE voucher_id=?", (row["id"],))]
@@ -87,6 +101,7 @@ def trial_balance(b: Books, as_on) -> Report:
         if p == 0:
             continue
         r.rows.append([led["name"], led["group_name"], _dr(p), _cr(p)])
+        r.link(0, "ledger", led["id"])
         td += max(p, 0)
         tc += max(-p, 0)
     opening_stock = stock_value(b, "1900-01-01")
@@ -127,6 +142,7 @@ def profit_and_loss(b: Books, start, end) -> Report:
             amount = -p if nature == "Income" else p
             total += amount
             r.rows.append([f"   {led['name']}", fmt(amount)])
+            r.link(0, "ledger", led["id"])
         r.rows.append([f"Total {label}", fmt(total)])
         if nature == "Income":
             income = total
@@ -156,6 +172,7 @@ def balance_sheet(b: Books, as_on) -> Report:
             amt = -bal[led["id"]]
             liab += amt
             r.rows.append([f"   {led['name']}", fmt(amt)])
+            r.link(0, "ledger", led["id"])
     r.rows.append(["   Profit & Loss A/c (net, to date)", fmt(profit)])
     liab += profit
     r.rows.append(["Total Liabilities", fmt(liab)])
@@ -168,6 +185,7 @@ def balance_sheet(b: Books, as_on) -> Report:
         if led["nature"] == "Asset" and bal.get(led["id"], 0):
             assets += bal[led["id"]]
             r.rows.append([f"   {led['name']}", fmt(bal[led["id"]])])
+            r.link(0, "ledger", led["id"])
     r.rows.append(["Total Assets", fmt(assets)])
     if assets != liab:
         r.rows.append(["Difference (check opening balances)", fmt(assets - liab)])
@@ -342,6 +360,7 @@ def ageing(b: Books, as_on, receivable=True) -> Report:
             continue
         r.rows.append([led["name"], fmt(pending)] + [fmt(c) if c else "" for c in cells]
                       + [fmt(advance) if advance else ""])
+        r.link(0, "bills", led["id"])
         for i, v in enumerate([pending] + cells + [advance]):
             tot[i] += v
     r.rows.append(["TOTAL"] + [fmt(v) for v in tot])
@@ -379,12 +398,45 @@ def export_csv(report: Report, path):
         w.writerows(report.rows)
 
 
-REPORT_NAMES = ["Day Book", "Ledger Statement", "Trial Balance", "Profit & Loss", "Balance Sheet",
-                "GST Summary", "Stock Summary", "Receivables Ageing", "Payables Ageing", "Outstanding Bills", "Cash Limit Exceptions"]
+# (category, name, parameters it needs, "as on" report: only the To date matters)
+REPORT_CATALOG = [
+    ("Books", "Day Book", [], False),
+    ("Books", "Voucher Register", ["vtype"], False),
+    ("Books", "Cash/Bank Book", [], False),
+    ("Books", "Ledger Statement", ["ledger"], False),
+    ("Books", "Group Summary", ["group"], False),
+    ("Statements", "Trial Balance", [], True),
+    ("Statements", "Trading Account", [], False),
+    ("Statements", "Profit & Loss", [], False),
+    ("Statements", "Balance Sheet", [], True),
+    ("Statements", "Cash Flow", [], False),
+    ("Statements", "Receipts & Payments", [], False),
+    ("Statements", "Ratio Analysis", [], False),
+    ("Registers", "Sales Register", [], False),
+    ("Registers", "Purchase Register", [], False),
+    ("GST", "GST Summary", [], False),
+    ("GST", "HSN Summary (Sales)", [], False),
+    ("GST", "HSN Summary (Purchase)", [], False),
+    ("Stock", "Stock Summary", [], True),
+    ("Stock", "Stock Ledger", ["item"], False),
+    ("Stock", "Item-wise Summary", [], False),
+    ("Outstanding", "Receivables Ageing", [], True),
+    ("Outstanding", "Payables Ageing", [], True),
+    ("Outstanding", "Outstanding Bills", ["ledger"], True),
+    ("Controls", "Cash Limit Exceptions", [], False),
+]
+REPORT_NAMES = [n for _, n, _, _ in REPORT_CATALOG]
+# The desktop window has one ledger selector only, so it offers the reports that need nothing more.
+DESKTOP_REPORTS = [n for _, n, p, _ in REPORT_CATALOG if set(p) <= {"ledger"}]
 
 
-def run_report(b: Books, name: str, start: str, end: str, ledger_id=None) -> Report:
+def report_catalog():
+    return [{"category": c, "name": n, "params": p, "asof": a} for c, n, p, a in REPORT_CATALOG]
+
+
+def run_report(b: Books, name: str, start: str, end: str, ledger_id=None, group=None, item_id=None, vtype=None) -> Report:
     """Run a report by display name. `start`/`end` are ISO dates (end doubles as 'as on')."""
+    from . import reports_tally as t
     if name == "Day Book":
         return day_book(b, start, end)
     if name == "Ledger Statement":
@@ -411,4 +463,32 @@ def run_report(b: Books, name: str, start: str, end: str, ledger_id=None) -> Rep
         if not ledger_id:
             raise ValueError("Choose a customer or supplier ledger for Outstanding Bills.")
         return outstanding_bills(b, int(ledger_id), end)
+    if name == "Group Summary":
+        return t.group_summary(b, group or "", start, end)
+    if name == "Cash/Bank Book":
+        return t.cash_bank_book(b, start, end)
+    if name == "Voucher Register":
+        return t.voucher_register(b, vtype or "", start, end)
+    if name == "Sales Register":
+        return t.register(b, start, end, purchase=False)
+    if name == "Purchase Register":
+        return t.register(b, start, end, purchase=True)
+    if name == "HSN Summary (Sales)":
+        return t.hsn_summary(b, start, end, inward=False)
+    if name == "HSN Summary (Purchase)":
+        return t.hsn_summary(b, start, end, inward=True)
+    if name == "Stock Ledger":
+        if not item_id:
+            raise ValueError("Choose an item for the Stock Ledger.")
+        return t.stock_ledger(b, int(item_id), start, end)
+    if name == "Item-wise Summary":
+        return t.item_summary(b, start, end)
+    if name == "Receipts & Payments":
+        return t.receipts_payments(b, start, end)
+    if name == "Cash Flow":
+        return t.cash_flow(b, start, end)
+    if name == "Trading Account":
+        return t.trading_account(b, start, end)
+    if name == "Ratio Analysis":
+        return t.ratio_analysis(b, start, end)
     raise ValueError(f"Unknown report: {name}")

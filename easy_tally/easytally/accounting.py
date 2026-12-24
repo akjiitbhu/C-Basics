@@ -454,11 +454,11 @@ class Books:
         inv = self.conn.execute("SELECT * FROM invoices WHERE voucher_id=?", (voucher_id,)).fetchone()
         if inv:
             out["invoice"] = {"kind": inv["kind"], "party_id": inv["party_id"],
-                              "lines": [{"item_id": l["item_id"], "qty": l["qty"], "rate": l["rate"] / 100,
+                              "lines": [{"item_id": l["item_id"], "name": l["name"], "qty": l["qty"], "rate": l["rate"] / 100,
                                         "gst_rate": l["gst_rate"]}
                                         for l in self.conn.execute(
-                                            "SELECT * FROM invoice_lines WHERE voucher_id=? ORDER BY id",
-                                            (voucher_id,))]}
+                                            "SELECT l.*, i.name FROM invoice_lines l JOIN stock_items i ON i.id = l.item_id "
+                                            "WHERE l.voucher_id=? ORDER BY l.id", (voucher_id,))]}
         return out
 
     def delete_voucher(self, voucher_id: int):

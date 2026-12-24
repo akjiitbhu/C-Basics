@@ -506,7 +506,7 @@ class BankTab(BaseTab):
 
 
 # ------------------------------------------------------------------------------ Reports
-REPORT_NAMES = reports.REPORT_NAMES
+REPORT_NAMES = reports.DESKTOP_REPORTS
 
 
 class ReportsTab(BaseTab):

@@ -40,6 +40,8 @@ tr.muted td{color:var(--muted)}tr.warn td{background:var(--warn)}tr.bold td{font
 #pv{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;display:none;padding:2vh 3vw}
 #pv .box{background:var(--card);height:96vh;max-width:1100px;margin:0 auto;border-radius:10px;display:flex;flex-direction:column;overflow:hidden}
 #pv iframe{flex:1;border:0;width:100%;background:#fff}
+a.dl{color:var(--brand);text-decoration:none;border-bottom:1px dotted var(--brand)}
+a.dl:hover{background:rgba(31,111,235,.10)}
 .rv-grid{display:block}
 .rv-grid>div{min-width:0}
 .rv-img{position:sticky;top:0;z-index:6;max-height:38vh;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff;margin:0 0 10px;box-shadow:0 4px 12px rgba(0,0,0,.12)}
@@ -139,7 +141,7 @@ async function picker(){
    <div class="row"><input type="file" id="rf" accept=".zip,.db" style="width:auto"><button class="b" onclick="restoreFile('rf')">Restore</button></div>`:""}</div>`;
 }
 // Anything half-finished belongs to one company: never carry it into another one.
-function resetState(){VL=[];IL=[];VEDIT=null;IEDIT=null;BANK="";RV=null;RQ.ledger="";RL=[]}
+function resetState(){VL=[];IL=[];VEDIT=null;IEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:""};RL=[];RHIST=[]}
 const openCo=guard(async s=>{await api("/api/company/open",{slug:s});resetState();await start()});
 const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value,state:$("#cs").value,gstin:$("#cg").value});resetState();await start();toast("Company created. GST ledgers (Output / Input CGST, SGST, IGST) are ready under Duties & Taxes.")});
 const switchCompany=guard(async()=>{await api("/api/company/close",{});resetState();await start()});
@@ -526,33 +528,71 @@ const rvPost=guard(async()=>{
 });
 
 /* ---------- reports & GST returns ---------- */
-let RQ={name:"Day Book",start:fyStart(),end:today(),ledger:""}, RL=[];
-const NUMCOL=/^(Debit|Credit|Amount|Balance|Taxable|CGST|SGST|IGST|Value|Avg Cost|Closing Qty|Inward|Outward|Outstanding|Pending|Advance|0-30|31-60|61-90|Over 90|Limit|Age \(days\))$/;
+let RQ={name:"Day Book",start:fyStart(),end:today(),ledger:"",group:"",item:"",vtype:""}, RL=[], RITEMS=[], RHIST=[];
+const NUMCOL=/^(Debit|Credit|Amount|Balance|Taxable|CGST|SGST|IGST|Value|Avg Cost|Closing Qty|Inward|Outward|Outstanding|Pending|Advance|0-30|31-60|61-90|Over 90|Limit|Age \(days\)|Opening|Closing|Receipts|Payments|Receipts \(Dr\)|Payments \(Cr\)|Sold qty|Sales value|Purchased qty|Purchase value|Qty|Total|Rate)$/;
+const catSel=sel=>[...new Set(META.report_catalog.map(c=>c.category))].map(c=>`<optgroup label="${esc(c)}">${META.report_catalog.filter(x=>x.category===c).map(x=>`<option${x.name===sel?" selected":""}>${esc(x.name)}</option>`).join("")}</optgroup>`).join("");
 async function reports(){
-  RL=await api("/api/ledgers");
+  [RL,RITEMS]=await Promise.all([api("/api/ledgers"),api("/api/items")]);
   const lastMonth=(()=>{const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-1);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")})();
-  $("#main").innerHTML=`<div class="card"><div class="grid"><div><label>Report</label><select id="rn">${sopts(META.reports,RQ.name)}</select></div>
-   <div><label>From</label><input type="date" id="rs" value="${RQ.start}"></div><div><label>To / as on</label><input type="date" id="re" value="${RQ.end}"></div>
-   <div><label>Ledger (Ledger Statement / Outstanding Bills)</label><select id="rl">${opts(RL,"id","name",RQ.ledger,"—")}</select></div>
-   <div class="row" style="margin:0"><button class="b p" onclick="runReport()">Run</button><a class="b" id="csv" href="#">Export CSV</a></div></div></div><div id="rout"></div>
+  $("#main").innerHTML=`<div class="card"><div class="grid"><div><label>Report</label><select id="rn" onchange="rParams()">${catSel(RQ.name)}</select></div>
+   <div id="rfrom"><label>From</label><input type="date" id="rs" value="${RQ.start}"></div><div><label id="rtolab">To</label><input type="date" id="re" value="${RQ.end}"></div>
+   <div id="prl"><label>Ledger</label><select id="rl">${opts(RL,"id","name",RQ.ledger,"—")}</select></div>
+   <div id="prg"><label>Group</label><select id="rg"><option value="">(all primary groups)</option>${sopts([...META.groups].sort(),RQ.group)}</select></div>
+   <div id="pri"><label>Item</label><select id="ri">${opts(RITEMS,"id","name",RQ.item,"—")}</select></div>
+   <div id="prv"><label>Voucher type</label><select id="rv">${opts([...META.vtypes,...META.invoice_kinds].map(x=>({x})),"x","x",RQ.vtype,"—")}</select></div>
+   <div class="row" style="margin:0">${RHIST.length?`<button class="b" onclick="rBack()">◀ Back</button>`:""}<button class="b p" onclick="runReport()">Run</button><a class="b" id="csv" href="#">Export CSV</a></div></div>
+   <p class="muted" style="margin:8px 0 0">Click a <a href="#" class="dl" onclick="return false">highlighted</a> name or number to open its ledger, group, item or voucher. <b>Back</b> returns to the previous report.</p></div><div id="rout"></div>
   <div class="card"><h3>GST returns (GSTR-1 and GSTR-3B)</h3>
    <div class="grid"><div><label>Month</label><input type="month" id="gm" value="${lastMonth}"></div>
    <div class="row" style="margin:0"><button class="b p" onclick="gstCheck()">Check &amp; preview</button></div></div>
    <div id="gout"></div></div>`;
-  runReport(true);
+  $("#rout").addEventListener("click",e=>{const a=e.target.closest("a.dl");if(!a)return;e.preventDefault();drill(a.dataset.k,a.dataset.i)});
+  rParams();runReport(true);
 }
+// Show only the controls the chosen report needs; "as on" reports have no From date.
+function rParams(){
+  const c=META.report_catalog.find(x=>x.name===$("#rn").value)||{params:[],asof:false};
+  [["prl","ledger"],["prg","group"],["pri","item"],["prv","vtype"]].forEach(([id,p])=>$("#"+id).style.display=c.params.includes(p)?"":"none");
+  $("#rfrom").style.display=c.asof?"none":"";$("#rtolab").textContent=c.asof?"As on":"To";
+}
+const needText=(name)=>{const p=(META.report_catalog.find(c=>c.name===name)||{params:[]}).params;
+  return p.includes("ledger")&&!RQ.ledger?"a customer, supplier or other ledger":p.includes("item")&&!RQ.item?"an item":p.includes("vtype")&&!RQ.vtype?"a voucher type":null};
 const runReport=guard(async(quiet)=>{
-  RQ={name:$("#rn").value,start:$("#rs").value,end:$("#re").value,ledger:$("#rl").value};
-  const qs=new URLSearchParams({name:RQ.name,start:RQ.start,end:RQ.end,ledger_id:RQ.ledger}).toString();
+  RQ={name:$("#rn").value,start:$("#rs").value,end:$("#re").value,ledger:$("#rl").value,group:$("#rg").value,item:$("#ri").value,vtype:$("#rv").value};
+  const qs=new URLSearchParams({name:RQ.name,start:RQ.start,end:RQ.end,ledger_id:RQ.ledger,group:RQ.group,item_id:RQ.item,vtype:RQ.vtype}).toString();
   $("#csv").href="/api/report.csv?"+qs;
-  if(quiet===true&&!RQ.ledger&&(RQ.name==="Ledger Statement"||RQ.name==="Outstanding Bills")){
-    $("#rout").innerHTML=`<div class="card muted">Choose a customer or supplier ledger above, then press Run.</div>`;return}
+  const missing=needText(RQ.name);
+  if(quiet===true&&missing){$("#rout").innerHTML=`<div class="card muted">Choose ${missing} above, then press Run.</div>`;return}
   let r;
   try{r=await api("/api/report?"+qs)}
   catch(e){if(quiet===true){$("#rout").innerHTML=`<div class="card muted">${esc(e.message)}</div>`;return}throw e}
   const num=r.columns.map((c,i)=>NUMCOL.test(c)?i:-1).filter(i=>i>=0);
-  $("#rout").innerHTML=`<div class="card"><h3>${esc(r.title)}</h3>${table(r.columns,r.rows.map((x,ri)=>{const red=(r.red||[])[ri]||[];return `<tr class="${/^(TOTAL|NET|Total|Closing Balance|[A-Z &]+$)/.test(x[0])&&x[0]?"bold":""}">${x.map((c,i)=>`<td class="${num.includes(i)?"n":""}${red.includes(i)?" red":""}">${esc(c)}</td>`).join("")}</tr>`}),num)}</div>`;
+  const cell=(c,i,ri)=>{const lk=((r.links||[])[ri]||{})[i],red=((r.red||[])[ri]||[]).includes(i);
+    const txt=lk&&c!==""?`<a href="#" class="dl" data-k="${esc(lk[0])}" data-i="${esc(lk[1])}">${esc(c)}</a>`:esc(c);
+    return `<td class="${num.includes(i)?"n":""}${red?" red":""}">${txt}</td>`};
+  $("#rout").innerHTML=`<div class="card"><h3>${esc(r.title)}</h3>${table(r.columns,r.rows.map((x,ri)=>`<tr class="${/^(TOTAL|NET|Total|Closing Balance|GROSS|[A-Z &/()]+$)/.test(x[0])&&x[0]?"bold":""}">${x.map((c,i)=>cell(c,i,ri)).join("")}</tr>`),num)}</div>`;
 });
+// Drill-down: open the ledger / group / item behind a figure, or the voucher itself. Back goes up a level.
+function drill(kind,id){
+  if(kind==="voucher")return voucherView(Number(id));
+  RHIST.push({...RQ});
+  if(kind==="ledger")RQ={...RQ,name:"Ledger Statement",ledger:String(id)};
+  else if(kind==="bills")RQ={...RQ,name:"Outstanding Bills",ledger:String(id)};
+  else if(kind==="group")RQ={...RQ,name:"Group Summary",group:String(id)};
+  else if(kind==="item")RQ={...RQ,name:"Stock Ledger",item:String(id)};
+  reports();window.scrollTo(0,0);
+}
+function rBack(){if(RHIST.length){RQ=RHIST.pop();reports()}}
+const voucherView=guard(async id=>{
+  const v=await api("/api/voucher?id="+id),inv=v.invoice;
+  $("#pv").innerHTML=`<div class="box" style="height:auto;max-height:92vh;max-width:780px"><div class="row" style="margin:0;padding:10px 14px;border-bottom:1px solid var(--line)"><h3 style="margin:0">${esc(v.vtype)} no. ${v.number} &nbsp;·&nbsp; ${esc(v.date.split("-").reverse().join("-"))}</h3><span class="sp" style="flex:1"></span>
+   ${inv?`<button class="b" onclick="pvClose();invPreview(${id})">Print preview</button>`:""}${can("write")?`<button class="b" onclick="voucherEdit(${id},${inv?"true":"false"})">Edit</button>`:""}<button class="b" onclick="pvClose()">Close</button></div>
+   <div style="padding:12px 14px;overflow:auto">${v.ref?`<p class="muted" style="margin:0 0 6px">Reference: ${esc(v.ref)}</p>`:""}${v.narration?`<p style="margin:0 0 8px">${esc(v.narration)}</p>`:""}
+   ${table(["Ledger","Debit","Credit"],v.entries.map(e=>`<tr><td>${esc(e.name)}</td><td class="n">${e.side==="Dr"?money(paise(e.amount)):""}</td><td class="n">${e.side==="Cr"?money(paise(e.amount)):""}</td></tr>`),[1,2])}
+   ${inv?`<h4 style="margin:12px 0 6px">Items</h4>${table(["Item","Qty","Rate","GST %"],inv.lines.map(l=>`<tr><td>${esc(l.name||"")}</td><td class="n">${l.qty}</td><td class="n">${l.rate}</td><td>${l.gst_rate}%</td></tr>`),[1,2])}`:""}</div></div>`;
+  $("#pv").style.display="block";document.addEventListener("keydown",pvEsc);
+});
+const voucherEdit=guard(async(id,isInvoice)=>{pvClose();if(isInvoice)return iEdit(id);TAB="vouchers";await start();await vEdit(id)});
 const gstCheck=guard(async()=>{
   const m=$("#gm").value;if(!m)throw new Error("Choose a month");
   const r=await api("/api/gst/check?month="+m),c=r.counts,t=r.gstr3b;

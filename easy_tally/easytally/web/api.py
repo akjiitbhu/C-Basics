@@ -191,7 +191,7 @@ class Api:
                 "states": [{"code": c, "name": n} for c, n in STATES.items()],
                 "vtypes": VOUCHER_TYPES, "invoice_kinds": INVOICE_KINDS, "gst_rates": GST_RATES,
                 "groups": [g["name"] for g in self.books.groups()] if (self.books and signed_in) else [],
-                "reports": reports.REPORT_NAMES,
+                "reports": reports.REPORT_NAMES, "report_catalog": reports.report_catalog(),
                 "cash_limits": self._cash_meta() if (self.books and signed_in) else None}
 
     def _cash_meta(self):
@@ -491,11 +491,13 @@ class Api:
     # ---- reports -----------------------------------------------------------
     def _report(self, q):
         return reports.run_report(self._b(), q.get("name", ""), parse_date(q.get("start", "")),
-                                  parse_date(q.get("end", "")), q.get("ledger_id") or None)
+                                  parse_date(q.get("end", "")), q.get("ledger_id") or None, group=q.get("group") or None,
+                                  item_id=q.get("item_id") or None, vtype=q.get("vtype") or None)
 
     def report(self, q, body, raw):
         r = self._report(q)
-        return {"title": r.title, "columns": r.columns, "rows": r.rows, "red": [list(x) for x in r.red]}
+        return {"title": r.title, "columns": r.columns, "rows": r.rows, "red": [list(x) for x in r.red],
+                "links": r.links}
 
     def report_csv(self, q, body, raw):
         r = self._report(q)

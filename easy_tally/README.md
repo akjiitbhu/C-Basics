@@ -52,7 +52,7 @@ To build it yourself on Windows: run `build_windows.bat` in this folder.
 | **Tally exchange** | Export ledgers and vouchers as Tally XML; import a Tally XML export (groups, ledgers, opening balances, accounting vouchers). Imports are de-duplicated. |
 | **Backup and restore** | One-click zip backup of a company or all companies (consistent even while running). Restore as a copy, or replace (the old file is kept as `.bak`). |
 | **Users, roles, audit** | Browser version: sign-in required. Roles: admin (everything), accountant (enter, edit, delete data), viewer (reports only). Every change is written to a per-company audit trail. |
-| Reports | Day Book, Ledger, Trial Balance, P&L (with opening/closing stock), Balance Sheet, GST Summary, Stock Summary, the ageing reports, all exportable to CSV. |
+| **Reports (Tally-style, with drill-down)** | Grouped menu: **Books** (Day Book, Voucher Register, Cash/Bank Book, Ledger Statement, Group Summary), **Statements** (Trial Balance, Trading Account, P&L with opening/closing stock, Balance Sheet, Cash Flow, Receipts & Payments, Ratio Analysis), **Registers** (Sales, Purchase), **GST** (GST Summary, HSN Summary for sales and purchases), **Stock** (Stock Summary, Stock Ledger, Item-wise Summary), **Outstanding** (ageing, bills), **Controls** (cash limit exceptions). **Click any ledger, group, item or voucher in a report to open it** (a voucher opens with its entries, items, Print preview and Edit); **Back** returns up a level. All export to CSV. |
 
 ## How bank statement import works
 
@@ -169,7 +169,8 @@ easytally/
   tally_xml.py    Tally XML import and export
   backup.py       backup / restore of company files
   auth.py         users, roles, sessions (browser version)
-  reports.py      all reports + CSV export
+  reports.py      core reports, report catalog + CSV export
+  reports_tally.py  the Tally-style report pack (registers, books, cash flow, ratios, ...)
   ui/             Tkinter desktop screens (thin layer over the modules above)
   web/            offline browser version: api.py (JSON API), server.py (localhost server), static/index.html
 ```
