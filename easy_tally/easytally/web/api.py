@@ -383,6 +383,16 @@ class Api:
         name = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (v["ref"] or f"{v['number']}"))
         return ("application/pdf", data, f"invoice_{name}.pdf")
 
+    # ---- financial year ----------------------------------------------------
+    def year_preview(self, q, body, raw):
+        p = self._b().year_close_plan(q.get("end", ""))
+        return {**p, "profit": fmt(p["profit"]) if p["profit"] >= 0 else "-" + fmt(-p["profit"]),
+                "stock_value": fmt(p["stock_value"])}
+
+    def year_close(self, q, body, raw):
+        r = self._b().close_year(body.get("end", ""), body.get("name", ""), bool(body.get("lock", True)))
+        return {"slug": r["slug"], "name": r["name"], "locked": r["locked"], "warnings": r["warnings"]}
+
     # ---- bank reconciliation -----------------------------------------------
     def recon(self, q, body, raw):
         b = self._b()
@@ -657,6 +667,7 @@ ROUTES = {
     ("POST", "/api/invoices/update"): (Api.invoice_update, "write"),
     ("POST", "/api/invoices/preview"): (Api.invoice_preview, "read"), ("GET", "/api/invoice.pdf"): (Api.invoice_pdf, "read"),
     ("GET", "/api/invoice.html"): (Api.invoice_html, "read"),
+    ("GET", "/api/year/preview"): (Api.year_preview, "admin"), ("POST", "/api/year/close"): (Api.year_close, "admin"),
     ("GET", "/api/recon"): (Api.recon, "read"), ("POST", "/api/recon/set"): (Api.recon_set, "write"),
     ("POST", "/api/recon/auto"): (Api.recon_auto, "write"),
     ("GET", "/api/bank/accounts"): (Api.bank_accounts, "read"), ("GET", "/api/bank/txns"): (Api.bank_txns, "read"),
@@ -681,6 +692,7 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
+    "/api/year/close": "Financial year closed, new year created",
     "/api/recon/set": "Bank reconciliation updated", "/api/recon/auto": "Bank entries auto-matched to statement",
     "/api/ledgers": "Ledger added", "/api/ledgers/update": "Ledger changed", "/api/ledgers/delete": "Ledger deleted", "/api/items": "Stock item added", "/api/items/update": "Stock item changed",
     "/api/items/delete": "Stock item deleted", "/api/vouchers": "Voucher added", "/api/vouchers/update": "Voucher edited",

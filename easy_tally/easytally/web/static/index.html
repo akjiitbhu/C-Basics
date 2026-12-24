@@ -692,6 +692,14 @@ async function admin(){
    <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Bank details for invoices</label><textarea id="sb">${esc(S.bank_details)}</textarea></div>
    <div style="grid-column:span 2"><label>Terms &amp; conditions</label><textarea id="st">${esc(S.terms)}</textarea></div></div>
    <div class="row"><button class="b p" onclick="saveSettings()">Save details</button></div></div>
+  <div class="card"><h3>Financial year</h3>
+   <p class="muted" style="margin-top:0">At year end, <b>close the year</b>: a new company file for the next year is created with every balance, the stock, masters and settings carried forward, and the year's profit moved to <i>Profit &amp; Loss A/c (b/f)</i>. This company is kept as the record of the old year and is locked so nothing changes behind the closing figures.</p>
+   <div class="grid"><div><label>Year ends on</label><input type="date" id="fye" value="${fyEnd()}"></div>
+   <div style="grid-column:span 2"><label>New company name</label><input id="fyn" placeholder="(filled in by Preview)"></div>
+   <div class="row" style="margin:0"><button class="b" onclick="fyPreview()">Preview</button><button class="b p" id="fyc" onclick="fyClose()" disabled>Close year &amp; create new year</button></div></div>
+   <div id="fyout"></div>
+   <div class="grid" style="margin-top:14px"><div><label>Books locked up to <span class="muted">(blank = unlocked)</span></label><input type="date" id="fyl" value="${esc(S.lock_date||"")}"></div>
+   <div class="row" style="margin:0"><button class="b" onclick="fyLock()">Save lock date</button></div></div></div>
   <div class="two"><div class="card"><h3>Users</h3>
    <div class="grid"><div><label>Username</label><input id="nu"></div><div><label>Password (8+)</label><input id="np" type="password"></div>
    <div><label>Role</label><select id="nr"><option>accountant</option><option>viewer</option><option>admin</option></select></div><div><button class="b p" onclick="addUser()">Add user</button></div></div><br>
@@ -709,6 +717,21 @@ async function admin(){
    <p class="muted">Ledgers, opening balances and accounting vouchers only (no stock items or inventory). Import masters before vouchers. Importing the same file twice is safe.</p><div id="tout"></div></div></div>
   <div class="card"><h3>Audit trail <span class="muted">(latest 300 changes)</span></h3>${table(["Time","User","Action","Details"],A.map(a=>`<tr><td>${esc(a.time)}</td><td>${esc(a.user)}</td><td>${esc(a.action)}</td><td style="white-space:normal;max-width:620px">${esc(a.detail)}</td></tr>`))}</div>`;
 }
+// The most recent 31 March that has passed: the usual Indian financial-year end.
+const fyEnd=()=>{const d=new Date(),y=d.getMonth()>=3?d.getFullYear():d.getFullYear()-1;return (y)+"-03-31"};
+const fyPreview=guard(async()=>{
+  const p=await api("/api/year/preview?end="+$("#fye").value);
+  if(!$("#fyn").value)$("#fyn").value=p.suggested_name;
+  $("#fyout").innerHTML=`<p style="margin-top:10px">Closing figures at <b>${p.end.split("-").reverse().join("-")}</b>: ${p.balance_ledgers} balance-sheet ledger(s) and ${p.items} stock item(s) carried forward. Stock value <b>${esc(p.stock_value)}</b>. Profit moving to <i>Profit &amp; Loss A/c (b/f)</i>: <b>${esc(p.profit)}</b>.</p>
+   ${p.warnings.length?`<div class="msg" style="background:var(--warn)"><b>Check before closing</b><ul class="w">${p.warnings.map(w=>`<li>${esc(w)}</li>`).join("")}</ul></div>`:`<p class="muted">Nothing to fix.</p>`}`;
+  $("#fyc").disabled=false;
+});
+const fyClose=guard(async()=>{
+  if(!confirm(`Close the year ending ${$("#fye").value.split("-").reverse().join("-")} and create "${$("#fyn").value}"?\nThis company will be locked up to that date.`))return;
+  const r=await api("/api/year/close",{end:$("#fye").value,name:$("#fyn").value,lock:true});
+  toast(`Created "${r.name}". Use Switch company to open it.`);admin();
+});
+const fyLock=guard(async()=>{await api("/api/settings",{lock_date:$("#fyl").value});toast($("#fyl").value?"Books locked":"Books unlocked");admin()});
 const saveSettings=guard(async()=>{await api("/api/settings",{name:$("#sn").value,address:$("#sa").value,phone:$("#sp").value,email:$("#se").value,state:$("#ss").value,gstin:$("#sg").value,pan:$("#sx").value,cash_payment_limit:$("#scp").value,cash_receipt_limit:$("#scr").value,cash_limit_mode:$("#scm").value,invoice_prefix:$("#sip").value,round_invoices:$("#sri").value,bank_details:$("#sb").value,terms:$("#st").value});toast("Company details saved");start()});
 const addUser=guard(async()=>{await api("/api/users",{username:$("#nu").value,password:$("#np").value,role:$("#nr").value});toast("User added");admin()});
 const userUpd=guard(async(id,patch)=>{await api("/api/users/update",{id,...patch});toast("Updated");admin()});

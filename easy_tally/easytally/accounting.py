@@ -63,7 +63,7 @@ def fy_start(today: date = None) -> str:
 VOUCHER_TYPES = ["Payment", "Receipt", "Journal", "Contra"]
 INVOICE_KINDS = ["Sales", "Purchase", "Credit Note", "Debit Note"]
 SETTING_KEYS = ["name", "address", "phone", "email", "state", "gstin", "pan", "bank_details", "terms",
-                "cash_payment_limit", "cash_receipt_limit", "cash_limit_mode", "round_invoices", "invoice_prefix"]
+                "cash_payment_limit", "cash_receipt_limit", "cash_limit_mode", "round_invoices", "invoice_prefix", "lock_date"]
 # Cash limits (India): Sec 40A(3) disallows cash payments above Rs 10,000 per person per day; Sec 269ST bars
 # receiving Rs 2,00,000 or more in cash per person per day. A limit is "exceeded" when the amount is GREATER
 # than it, so the receipt default is one paisa below 2 lakh. Both are editable; mode: warn | block | off.
@@ -160,6 +160,8 @@ class Books:
                     raise ValueError("Cash limits cannot be negative")
         if clean.get("cash_limit_mode") and clean["cash_limit_mode"] not in CASH_MODES:
             raise ValueError("Cash limit mode must be warn, block or off")
+        if clean.get("lock_date"):
+            clean["lock_date"] = parse_date(clean["lock_date"])
         if clean.get("round_invoices") not in (None, "", "0", "1"):
             raise ValueError("round_invoices must be 0 or 1")
         if clean.get("invoice_prefix") and not re.fullmatch(r"[A-Za-z0-9/\-]{1,10}", clean["invoice_prefix"]):
@@ -430,6 +432,13 @@ class Books:
             raise ValueError(f"Voucher does not balance (difference {abs(diff) / 100:.2f})")
         return signed
 
+    def _check_lock(self, *iso_dates):
+        """Books locked up to a date (a closed financial year) cannot be added to, edited or deleted."""
+        lock = self.setting("lock_date")
+        if lock and any(d and d <= lock for d in iso_dates):
+            raise ValueError(f"The books are locked up to {display_date(lock)} (year closed). "
+                             "An administrator can change the lock date in Admin > Financial year.")
+
     def add_voucher(self, vtype, vdate, entries, narration="", ref="", _commit=True, cash_check="ask") -> int:
         """entries: [(ledger_id, 'Dr'|'Cr', amount_in_rupees), ...]. Dr total must equal Cr total.
 
@@ -437,6 +446,7 @@ class Books:
         'confirmed' accepts warnings unless the company blocks them, 'skip' ignores limits (historic imports).
         """
         iso = parse_date(vdate)
+        self._check_lock(iso)
         signed = self._signed_entries(entries)
         self._check_cash(signed, iso, cash_check)
         number = self._next_number(vtype)
@@ -461,6 +471,7 @@ class Books:
         if self._is_invoice(voucher_id):
             raise ValueError("This is an invoice; edit it from the Invoices screen")
         iso = parse_date(vdate)
+        self._check_lock(iso, v["date"])
         signed = self._signed_entries(entries)
         self._check_cash(signed, iso, cash_check, exclude_voucher=voucher_id)
         try:
@@ -504,6 +515,9 @@ class Books:
         return out
 
     def delete_voucher(self, voucher_id: int):
+        row = self.conn.execute("SELECT date FROM vouchers WHERE id=?", (voucher_id,)).fetchone()
+        if row:
+            self._check_lock(row["date"])
         # Any staged bank row pointing at this voucher is released (ON DELETE SET NULL).
         self.conn.execute("DELETE FROM vouchers WHERE id=?", (voucher_id,))
         self.conn.commit()
@@ -688,6 +702,7 @@ class Books:
         kind = row["kind"]
         inv = self.preview_invoice(kind, party_id, lines, pos=opts.get("pos"), round_off=opts.get("round_off"))
         iso = parse_date(vdate)
+        self._check_lock(iso, self.conn.execute("SELECT date FROM vouchers WHERE id=?", (voucher_id,)).fetchone()["date"])
         terms = self._invoice_terms(party_id, iso, opts)
         signed = self._signed_entries(self._invoice_entries(kind, party_id, inv))
         try:
@@ -945,6 +960,102 @@ class Books:
                 "AND counter_ledger_id IS NULL AND UPPER(narration) LIKE ?",
                 (ledger_id, f"%{learn_keyword.strip().upper()}%"))
         self.conn.commit()
+
+    # ---- financial year close ------------------------------------------------
+    def year_close_plan(self, end):
+        """What a year-end close would carry into the next year's company file. Changes nothing."""
+        import re
+        from . import reports
+        iso = parse_date(end)
+        bal = self.balances(upto=iso)
+        leds = self.ledgers()
+        nominal = sum(bal.get(l["id"], 0) for l in leds if l["nature"] in ("Income", "Expense"))
+        closing = reports.stock_value(self, iso)
+        profit = -nominal + closing - reports.stock_value(self, "1900-01-01")
+        carried = {l["id"]: bal.get(l["id"], 0) for l in leds if l["nature"] in ("Asset", "Liability")}
+        # Everything the old year earned moves into one retained-earnings ledger so the new books start balanced.
+        residual = sum(carried.values()) - profit + closing
+        warnings = []
+        if residual:
+            warnings.append(f"The old year's opening balances were out of balance by {fmt(abs(residual))}; "
+                            "this difference is carried over as it is. Check the Balance Sheet.")
+        for l in leds:
+            if l["group_name"] == "Suspense A/c" or l["name"] == "Suspense A/c":
+                if carried.get(l["id"]):
+                    warnings.append("Suspense A/c still has a balance; clear it before closing if you can.")
+        open_bank = self.conn.execute(
+            """SELECT COUNT(*) FROM entries e JOIN vouchers v ON v.id=e.voucher_id JOIN ledgers l ON l.id=e.ledger_id
+               JOIN groups g ON g.id=l.group_id WHERE g.name='Bank Accounts' AND v.date<=? AND (e.bank_date IS NULL OR e.bank_date>?)""",
+            (iso, iso)).fetchone()[0]
+        if open_bank:
+            warnings.append(f"{open_bank} bank entr{'y is' if open_bank == 1 else 'ies are'} not reconciled. The new year opens with the "
+                            "books balance, so reconcile first if the bank balance should match.")
+        pending = self.conn.execute("SELECT COUNT(*) FROM bank_txns WHERE voucher_id IS NULL AND date<=?", (iso,)).fetchone()[0]
+        if pending:
+            warnings.append(f"{pending} imported bank statement row(s) are not posted yet.")
+        name = self.setting("name")
+        y = date.fromisoformat(iso).year
+        label = f"{y}-{(y + 1) % 100:02d}"
+        base = re.sub(r"\s*\b\d{4}-\d{2}\b\s*$", "", name)
+        return {"end": iso, "profit": profit, "stock_value": closing, "retained": profit, "warnings": warnings,
+                "ledgers": len(leds), "balance_ledgers": len(carried),
+                "items": len(self.stock_items()), "suggested_name": f"{base} {label}".strip()}
+
+    def close_year(self, end, new_name, lock=True):
+        """Create next year's company file: balance-sheet ledgers and stock carried forward at their closing figures.
+
+        Income and expense ledgers open at nil; the year's profit goes to the 'Profit & Loss A/c (b/f)' ledger under
+        Reserves & Surplus. Masters, settings and bank rules are copied. This company is not changed, except that the
+        books are locked up to the year end (so nothing slips in behind the closing figures) unless lock is False.
+        """
+        from . import reports
+        plan = self.year_close_plan(end)
+        iso = plan["end"]
+        bal = self.balances(upto=iso)
+        new = Books.create(new_name, self.setting("state"), self.setting("gstin"))
+        try:
+            nc = new.conn
+            values = {k: v for k, v in self.settings().items() if k not in ("name", "lock_date") and v}
+            if values:
+                new.set_settings(values)
+            retained = "Profit & Loss A/c (b/f)"
+            ids = {}
+            for l in self.ledgers():
+                opening = bal.get(l["id"], 0) if l["nature"] in ("Asset", "Liability") else 0
+                if l["name"] == retained:
+                    opening -= plan["profit"]
+                row = nc.execute("SELECT id FROM ledgers WHERE name=?", (l["name"],)).fetchone()
+                if row:
+                    nc.execute("UPDATE ledgers SET opening=?, gstin=?, state=?, credit_days=? WHERE id=?",
+                               (opening, l["gstin"], l["state"], l["credit_days"], row["id"]))
+                    ids[l["id"]] = row["id"]
+                else:
+                    ids[l["id"]] = nc.execute(
+                        "INSERT INTO ledgers(name, group_id, opening, gstin, state, credit_days) VALUES (?,?,?,?,?,?)",
+                        (l["name"], new.group_id(l["group_name"]), opening, l["gstin"], l["state"], l["credit_days"])).lastrowid
+            row = nc.execute("SELECT id, opening FROM ledgers WHERE name=?", (retained,)).fetchone()
+            if row:
+                if not any(l["name"] == retained for l in self.ledgers()):
+                    nc.execute("UPDATE ledgers SET opening=? WHERE id=?", (row["opening"] - plan["profit"], row["id"]))
+            else:
+                nc.execute("INSERT INTO ledgers(name, group_id, opening) VALUES (?,?,?)",
+                           (retained, new.group_id("Reserves & Surplus"), -plan["profit"]))
+            positions = {p[0]["id"]: p for p in reports.stock_positions(self, iso)}
+            for it in self.stock_items():
+                p = positions.get(it["id"])
+                qty, val = (p[3], p[5]) if p else (0, 0)
+                nc.execute("INSERT INTO stock_items(name, unit, hsn, gst_rate, opening_qty, opening_value, is_service) "
+                           "VALUES (?,?,?,?,?,?,?)", (it["name"], it["unit"], it["hsn"], it["gst_rate"], qty, val, it["is_service"]))
+            for r in self.conn.execute("SELECT keyword, ledger_id FROM bank_rules"):
+                if r["ledger_id"] in ids:
+                    nc.execute("INSERT OR IGNORE INTO bank_rules(keyword, ledger_id) VALUES (?,?)", (r["keyword"], ids[r["ledger_id"]]))
+            nc.commit()
+            slug = new.path.stem
+        finally:
+            new.close()
+        if lock:
+            self.set_settings({"lock_date": iso})
+        return {**plan, "slug": slug, "name": new_name, "locked": bool(lock)}
 
     # ---- bank reconciliation (BRS) ------------------------------------------
     def _bank_ledger(self, ledger_id):
