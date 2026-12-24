@@ -43,8 +43,10 @@ CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY,
     voucher_id INTEGER NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
     ledger_id INTEGER NOT NULL REFERENCES ledgers(id),
-    amount INTEGER NOT NULL,                   -- paise, Dr positive / Cr negative
-    bank_date TEXT                             -- bank reconciliation: date the bank cleared this entry (NULL = not yet)
+    -- paise, Dr positive / Cr negative
+    amount INTEGER NOT NULL,
+    -- bank reconciliation: date the bank cleared this entry (NULL = not yet)
+    bank_date TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_entries_voucher ON entries(voucher_id);
 CREATE INDEX IF NOT EXISTS idx_entries_ledger ON entries(ledger_id);

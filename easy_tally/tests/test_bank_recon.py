@@ -143,7 +143,14 @@ class Migration(unittest.TestCase):
         b.add_voucher("Receipt", "01-04-2026", [(bank, "Dr", 500), (cust, "Cr", 500)])
         b.close()
         c = sqlite3.connect(str(path))
-        c.execute("ALTER TABLE entries DROP COLUMN bank_date"); c.execute("PRAGMA user_version = 3"); c.commit(); c.close()
+        # rebuild `entries` as it was in schema v3 (no DROP COLUMN: older and newer SQLite builds parse it differently)
+        c.executescript("""
+            CREATE TABLE entries_v3 (id INTEGER PRIMARY KEY, voucher_id INTEGER NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+                                     ledger_id INTEGER NOT NULL REFERENCES ledgers(id), amount INTEGER NOT NULL);
+            INSERT INTO entries_v3 SELECT id, voucher_id, ledger_id, amount FROM entries;
+            DROP TABLE entries; ALTER TABLE entries_v3 RENAME TO entries;
+            PRAGMA user_version = 3;""")
+        c.commit(); c.close()
         b2 = Books(path)
         self.addCleanup(b2.close)
         self.assertEqual(b2.conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
