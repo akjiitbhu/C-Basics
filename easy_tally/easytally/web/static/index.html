@@ -64,6 +64,7 @@ a.dl:hover{background:rgba(31,111,235,.10)}
   <button class="b" id="pw" style="display:none" onclick="changePassword()">Change password</button>
   <button class="b" id="logout" style="display:none" onclick="logout()">Sign out</button>
   <button class="b" id="switch" style="display:none" onclick="switchCompany()">Switch company</button>
+  <button class="b" onclick="kbHelp()" title="Keyboard shortcuts (F1)">⌨ Shortcuts</button>
   <button class="b" onclick="quit()">Quit</button></header>
 <nav id="nav" style="display:none"></nav>
 <main id="main"></main>
@@ -108,7 +109,7 @@ async function boot(){
 }
 function authCard(title,sub,fields,btn,fn){
   $("#main").innerHTML=`<div class="picker card"><h3>${title}</h3><p class="muted">${sub}</p>${fields}<div class="row"><button class="b p" id="go">${btn}</button></div></div>`;
-  $("#go").onclick=guard(fn);$("#main").onkeydown=e=>{if(e.key==="Enter")$("#go").click()};
+  $("#go").onclick=guard(fn);$("#main").onkeydown=e=>{if(e.key==="Enter"&&$("#go"))$("#go").click()};
   const f=$("#main input");if(f)f.focus();
 }
 const loginScreen=()=>authCard("Sign in","Use your EasyTally account.",`<label>Username</label><input id="au" autocomplete="username"><label style="margin-top:8px">Password</label><input id="ap" type="password" autocomplete="current-password">`,"Sign in",async()=>{await api("/api/auth/login",{username:$("#au").value,password:$("#ap").value});await boot()});
@@ -124,7 +125,7 @@ async function start(){
   if(!META.company)return picker();
   const tabs=TABS.filter(([k])=>k!=="admin"||can("admin"));
   if(!tabs.find(t=>t[0]===TAB))TAB="masters";
-  $("#nav").innerHTML=tabs.map(([k,t])=>`<button class="${k===TAB?"on":""}" onclick="go('${k}')">${t}</button>`).join("");
+  $("#nav").innerHTML=tabs.map(([k,t],i)=>`<button class="${k===TAB?"on":""}" onclick="go('${k}')"${i<9?` title="Alt+${i+1}"`:""}>${t}</button>`).join("");
   await show();
 }
 async function picker(){
@@ -252,18 +253,18 @@ const money=p=>(p/100).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFr
 async function vouchers(){
   const [V,L]=await Promise.all([api("/api/vouchers"),api("/api/ledgers"),loadCC()]).then(([a,b])=>[a,b]);LEDG=L;
   const W=can("write");
-  $("#main").innerHTML=`${W?`<div class="card"><h3>${VEDIT?"Edit voucher":"New voucher"}</h3>
+  $("#main").innerHTML=`${W?`<div class="card" data-kb><h3>${VEDIT?"Edit voucher":"New voucher"}</h3>
    <div class="grid"><div><label>Type</label><select id="vt" ${VEDIT?"disabled":""}>${sopts(META.vtypes,"Payment")}</select></div>
    <div><label>Date</label><input type="date" id="vd" value="${today()}"></div>
    <div style="grid-column:span 2"><label>Narration</label><input id="vn"></div><div><label>Ref / cheque no.</label><input id="vr"></div></div>
-   <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Ledger</label><select id="vl" onchange="vLed()">${opts(L,"id","name","","Select ledger…")}</select></div>
+   <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Ledger</label><select id="vl" onchange="vLed()" data-find data-autofocus data-enter-empty="vDone">${opts(L,"id","name","","Select ledger…")}</select></div>
    <div><label>Dr / Cr</label><select id="vs"><option>Dr</option><option>Cr</option></select></div>
-   <div><label>Amount</label><input id="va" inputmode="decimal"></div>
-   ${CCS.length?`<div id="vccw" style="display:none"><label>Cost centre</label><select id="vcc">${ccOpts("","(none)")}</select></div>`:""}
+   <div><label>Amount</label><input id="va" inputmode="decimal" data-enter="vAmt"></div>
+   ${CCS.length?`<div id="vccw" style="display:none"><label>Cost centre</label><select id="vcc" data-enter="vAddFocus">${ccOpts("","(none)")}</select></div>`:""}
    <div><button class="b" onclick="vAdd()">Add line</button></div></div>
    <div id="vlines"></div><div id="vcash" class="bad" style="margin-top:6px"></div>
    <div class="muted" style="font-size:12px;margin-top:4px">${esc(cashNote())}</div>
-   <div class="row"><button class="b p" onclick="vSave()">${VEDIT?"Update voucher":"Save voucher"}</button><button class="b" onclick="VEDIT=null;VL=[];vouchers()">${VEDIT?"Cancel edit":"Clear"}</button><span id="vtot" class="tot"></span></div></div>`:""}
+   <div class="row"><button class="b p" data-save onclick="vSave()">${VEDIT?"Update voucher":"Save voucher"}</button><button class="b" data-cancel onclick="VEDIT=null;VL=[];vouchers()">${VEDIT?"Cancel edit":"Clear"}</button><span id="vtot" class="tot"></span></div></div>`:""}
   <div class="card"><h3>Recent vouchers</h3>${table(["Date","Type","No.","Particulars","Amount","Narration",""],V.map(v=>`<tr><td>${v.date}</td><td>${v.vtype}</td><td>${v.number}</td><td>${esc(v.particulars)}</td><td class="n${v.cash_over?" red":""}"${v.cash_over?` title="${esc(v.cash_note)}"`:""}>${v.amount}${v.cash_over?" ⚠ cash limit":""}</td><td>${esc(v.narration)}</td><td>${W?(v.invoice?`<button class="b" onclick="iEdit(${v.id})">Edit invoice</button>`:`<button class="b" onclick="vEdit(${v.id})">Edit</button>`):""} ${delBtn("vDel",v.id)}</td></tr>`),[4])}</div>`;
   if(W)vRender();
 }
@@ -281,7 +282,7 @@ function vAdd(){
   const led=LEDG.find(l=>String(l.id)===id);
   VL.push({ledger_id:id,name:led.name,group:led.group,side:$("#vs").value,amount:$("#va").value,cc:$("#vcc")?$("#vcc").value:""});
   const dr=VL.filter(l=>l.side==="Dr").reduce((a,l)=>a+paise(l.amount),0),cr=VL.filter(l=>l.side==="Cr").reduce((a,l)=>a+paise(l.amount),0);
-  $("#vs").value=dr>cr?"Cr":"Dr";$("#va").value=dr!==cr?(Math.abs(dr-cr)/100).toFixed(2):"";$("#vl").value="";if($("#vcc")){$("#vcc").value="";vLed()}vRender();
+  $("#vs").value=dr>cr?"Cr":"Dr";$("#va").value=dr!==cr?(Math.abs(dr-cr)/100).toFixed(2):"";$("#vl").value="";if($("#vcc")){$("#vcc").value="";vLed()}kbSync();vRender();
 }
 const vEdit=guard(async id=>{
   const v=await api("/api/voucher?id="+id);
@@ -312,6 +313,100 @@ const vSave=guard(async()=>{
   VEDIT=null;VL=[];VSPLIT=false;vouchers();
 });
 const vDel=guard(async id=>{if(confirm("Delete this voucher?")){await api("/api/vouchers/delete",{ids:[id]});if(VEDIT===id){VEDIT=null;VL=[]}vouchers()}});
+
+/* ---------- keyboard-driven entry ---------- */
+// 1) Any <select data-find> becomes a type-to-search box (matches anywhere in the name, like Tally's ledger search).
+// 2) Enter moves to the next field of a form marked data-kb; on the last field of a line it adds the line.
+// 3) Function keys pick the voucher / invoice type, Ctrl+S saves, Esc cancels, Alt+1.. switch tabs, F1 or ? shows the list.
+function kbEnhance(root){
+  root.querySelectorAll("select[data-find]").forEach(sel=>{
+    if(sel._kb)return;
+    const dl=document.createElement("datalist");dl.id="dl_"+sel.id;
+    dl.innerHTML=[...sel.options].filter(o=>o.value).map(o=>`<option value="${esc(o.text.replace(/\u00a0/g," ").trim())}">`).join("");
+    const inp=document.createElement("input");inp.id=sel.id+"_t";inp.setAttribute("list",dl.id);inp.autocomplete="off";inp.placeholder="Type to search…";
+    ["data-enter","data-enter-empty","data-jump"].forEach(a=>{if(sel.hasAttribute(a))inp.setAttribute(a,sel.getAttribute(a))});
+    inp.value=sel.value?sel.selectedOptions[0].text.replace(/\u00a0/g," ").trim():"";
+    inp.style.width="100%";sel.style.display="none";sel.after(inp,dl);sel._kb=inp;
+    inp.addEventListener("change",()=>kbCommit(sel,inp));
+    if(sel.hasAttribute("data-autofocus"))inp.focus();
+  });
+}
+// Work out which option the typed text means: exact name, else the only name containing it, else the only one starting with it.
+function kbFind(sel,text){
+  const t=text.trim().toLowerCase();if(!t)return "";
+  const norm=o=>o.text.replace(/\u00a0/g," ").trim().toLowerCase(),opts=[...sel.options].filter(o=>o.value);
+  let m=opts.find(o=>norm(o)===t);
+  if(!m){const c=opts.filter(o=>norm(o).includes(t));if(c.length===1)m=c[0];else{const p=c.filter(o=>norm(o).startsWith(t));if(p.length===1)m=p[0]}}
+  return m?m.value:null;
+}
+function kbCommit(sel,inp){
+  const v=kbFind(sel,inp.value);
+  if(v===null){inp.style.borderColor="var(--bad)";return false}
+  inp.style.borderColor="";
+  const changed=sel.value!==v;sel.value=v;
+  inp.value=v?sel.selectedOptions[0].text.replace(/\u00a0/g," ").trim():"";
+  if(changed)sel.dispatchEvent(new Event("change"));
+  return true;
+}
+function kbSync(){document.querySelectorAll("select[data-find]").forEach(sel=>{if(sel._kb){sel._kb.value=sel.value?sel.selectedOptions[0].text.replace(/\u00a0/g," ").trim():"";sel._kb.style.borderColor=""}})}
+const KBACT={
+  vAddFocus(){const n=VL.length;vAdd();if(VL.length>n){$("#vl_t").value="";$("#vl_t").focus()}},
+  vAmt(){const w=$("#vccw");if(w&&w.style.display!=="none")$("#vcc").focus();else KBACT.vAddFocus()},
+  vDone(){const dr=VL.filter(l=>l.side==="Dr").reduce((a,l)=>a+paise(l.amount),0),cr=VL.filter(l=>l.side==="Cr").reduce((a,l)=>a+paise(l.amount),0);
+    if(VL.length&&dr===cr&&dr){if(confirm(VEDIT?"Update this voucher?":"Save this voucher?"))vSave()}else if(VL.length)toast("The voucher is not balanced yet: Dr and Cr must be equal",true)},
+  iAddFocus(){const n=IL.length;iAdd();if(IL.length>n){$("#ii_t").value="";$("#ii_t").focus()}},
+  iDone(){if(IL.length){const b=$("#main [data-save]");if(b)b.focus()}else toast("Add at least one item first",true)},
+};
+function kbEnter(t){
+  const kb=t.closest("[data-kb]");if(!kb)return;
+  const sel=t.id&&t.id.endsWith("_t")?$("#"+t.id.slice(0,-2)):null;
+  if(sel&&sel._kb===t){
+    if(!t.value.trim()&&t.hasAttribute("data-enter-empty"))return KBACT[t.getAttribute("data-enter-empty")]();
+    if(!kbCommit(sel,t))return toast("No match for “"+t.value+"”. Keep typing to narrow the list.",true);
+    if(!sel.value)return;
+  }
+  const act=t.getAttribute("data-enter");if(act)return KBACT[act]();
+  const jump=t.getAttribute("data-jump");if(jump){const j=$(jump);if(j){j.focus();j.select&&j.select();return}}
+  const all=[...kb.querySelectorAll("input,select")].filter(e=>!e.disabled&&e.type!=="hidden"&&e.type!=="checkbox"&&e.offsetParent!==null);
+  const n=all[all.indexOf(t)+1];if(n){n.focus();if(n.select&&n.tagName==="INPUT")n.select()}
+}
+const KBHELP=[["Moving around",[["Enter","Next field; on the last field of a line, adds the line"],["Type in a ledger / party / item box","Matches anywhere in the name; Enter picks it"],["Enter on an empty ledger box","Finish the voucher (asks before saving)"],["Dr / Cr box: D or C","Picks the side"]]],
+  ["Vouchers",[["F4","Contra"],["F5","Payment"],["F6","Receipt"],["F7","Journal"]]],
+  ["Invoices",[["F8","Tax Invoice (sale)"],["F9","Purchase"],["Ctrl+F8","Credit Note"],["Ctrl+F9","Debit Note"]]],
+  ["Anywhere",[["Ctrl+S","Save the voucher or invoice on screen"],["Esc","Cancel / clear the form (asks if there is unsaved work)"],["Alt+1 … Alt+9","Go to the 1st … 9th tab"],["F1 or ?","This list"]]]];
+function kbHelp(){
+  let o=$("#kbhelp");if(o){o.remove();return}
+  o=document.createElement("div");o.id="kbhelp";o.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;display:flex;align-items:center;justify-content:center";
+  o.onclick=e=>{if(e.target===o)o.remove()};
+  o.innerHTML=`<div class="card" style="max-width:640px;width:92%;max-height:86vh;overflow:auto"><h3>Keyboard shortcuts <button class="b" style="float:right" onclick="kbHelp()">Close (Esc)</button></h3>
+   ${KBHELP.map(([h,rows])=>`<h4 style="margin:12px 0 4px">${h}</h4><table style="width:100%">${rows.map(([k,d])=>`<tr><td style="white-space:nowrap;padding:3px 10px 3px 0"><b>${esc(k)}</b></td><td style="white-space:normal">${esc(d)}</td></tr>`).join("")}</table>`).join("")}</div>`;
+  document.body.appendChild(o);
+}
+function kbType(tab,fn){if(TAB!==tab){TAB=tab;return start().then(fn)}fn()}
+document.addEventListener("keydown",e=>{
+  if(!META||!META.company)return;
+  const t=e.target,typing=t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT");
+  if($("#kbhelp")&&e.key==="Escape"){e.preventDefault();return kbHelp()}
+  if(e.key==="F1"||(e.key==="?"&&!typing)){e.preventDefault();return kbHelp()}
+  if(e.altKey&&/^[1-9]$/.test(e.key)){const tabs=TABS.filter(([k])=>k!=="admin"||can("admin")),x=tabs[Number(e.key)-1];if(x){e.preventDefault();go(x[0])}return}
+  if(e.key==="Enter"&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&t&&t.closest&&t.closest("[data-kb]")&&(t.tagName==="SELECT"||(t.tagName==="INPUT"&&!["checkbox","button","file","submit"].includes(t.type)))){
+    e.preventDefault();setTimeout(()=>kbEnter(t),0);return;         // after a pick from the suggestion list has been applied
+  }
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="s"){const b=$("#main [data-save]");if(b){e.preventDefault();if(t&&t.blur)t.blur();setTimeout(()=>b.click(),0)}return}
+  if(e.key==="Escape"&&!e.ctrlKey&&$("#main [data-cancel]")){
+    const dirty=(TAB==="vouchers"&&VL.length)||(TAB==="invoices"&&IL.length);
+    if(!dirty||confirm("Discard what you have entered on this form?")){e.preventDefault();$("#main [data-cancel]").click()}return;
+  }
+  const f=e.key.match(/^F([4-9])$/);
+  if(f&&can("write")){
+    const n=Number(f[1]);
+    if(n<=7&&!e.ctrlKey){e.preventDefault();const vt=["Contra","Payment","Receipt","Journal"][n-4];
+      kbType("vouchers",()=>{if($("#vt")&&!$("#vt").disabled){$("#vt").value=vt;$("#vl_t")&&$("#vl_t").focus()}});}
+    else if(n>=8){e.preventDefault();const kind=e.ctrlKey?(n===8?"Credit Note":"Debit Note"):(n===8?"Sales":"Purchase");
+      kbType("invoices",()=>{if($("#ik")&&!$("#ik").disabled){$("#ik").value=kind;iTax(true);iPrev();$("#ip_t")&&$("#ip_t").focus()}});}
+  }
+});
+new MutationObserver(()=>kbEnhance($("#main"))).observe(document.getElementById("main"),{childList:true,subtree:true});
 
 /* ---------- budgets ---------- */
 let BD={sel:null,rows:[],months:[],name:""};
@@ -397,16 +492,16 @@ async function invoices(){
   GODS=G;TS=TS1;ITEMS=I;PARTIES=L.filter(l=>l.group==="Sundry Debtors"||l.group==="Sundry Creditors");
   const W=can("write"),D=ODRAFT&&!IEDIT?ODRAFT:null;
   if(D)IL=D.lines.map(l=>({item_id:String(l.item_id),qty:l.qty,rate:l.rate,gst_rate:(ITEMS.find(x=>x.id===l.item_id)||{gst_rate:18}).gst_rate,disc_pct:l.disc_pct,disc_amt:"",godown_id:"",batch_no:"",expiry:""}));
-  $("#main").innerHTML=`${W?`<div class="card"><h3>${IEDIT?"Edit document":"New Tax Invoice (GST sale) / note"}</h3>
+  $("#main").innerHTML=`${W?`<div class="card" data-kb><h3>${IEDIT?"Edit document":"New Tax Invoice (GST sale) / note"}</h3>
    ${D?`<p class="muted" style="margin:0 0 8px">Raised from <b>${esc(D.number)}</b>: the quantities still to be billed are filled in. Change them if you are billing part of the order. <button class="b" onclick="ODRAFT=null;IL=[];invoices()">Not from this order</button></p>`:""}
    <div class="grid"><div><label>Type</label><select id="ik" onchange="iTax(true);iPrev()" ${IEDIT?"disabled":""}>${opts(META.invoice_kinds.map(k=>({k,t:KIND_LABEL[k]||k})),"k","t",D?D.kind:"Sales")}</select></div>
    <div><label>Date</label><input type="date" id="id" value="${today()}" onchange="iPrev()"></div>
-   <div style="grid-column:span 2"><label>Party (debtor / creditor)</label><select id="ip" onchange="iParty()">${opts(PARTIES,"id","name",D?D.party_id:"","Select party…")}</select></div>
+   <div style="grid-column:span 2"><label>Party (debtor / creditor)</label><select id="ip" onchange="iParty()" data-find data-autofocus data-jump="#ii_t">${opts(PARTIES,"id","name",D?D.party_id:"","Select party…")}</select></div>
    <div><label>Document no. <span class="muted">(blank = automatic)</span></label><input id="ir"></div>
    <div id="itsw" style="display:none"><label id="itsl">TDS section</label><select id="its" onchange="iPrev()"></select></div>
    ${CCS.length?`<div><label>Cost centre <span class="muted">(sale / purchase value)</span></label><select id="icc">${ccOpts("","(none)")}</select></div>`:""}</div>
-   <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Item / service</label><select id="ii" onchange="iItem()">${opts(I,"id","name","","Select item…")}</select></div>
-   <div><label>Qty</label><input id="iqq" value="1"></div><div><label>Rate</label><input id="irt" inputmode="decimal"></div>
+   <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Item / service</label><select id="ii" onchange="iItem()" data-find data-enter-empty="iDone">${opts(I,"id","name","","Select item…")}</select></div>
+   <div><label>Qty</label><input id="iqq" value="1"></div><div><label>Rate</label><input id="irt" inputmode="decimal" data-enter="iAddFocus"></div>
    <div><label>Discount %</label><input id="idp" inputmode="decimal" placeholder="0" oninput="if(this.value)$('#ida').value=''"></div>
    <div><label>or Discount ₹</label><input id="ida" inputmode="decimal" placeholder="0" oninput="if(this.value)$('#idp').value=''"></div>
    <div><label>GST %</label><select id="ig">${rateOpts(18)}</select></div>
@@ -425,7 +520,7 @@ async function invoices(){
     <div><label>Mode</label><select id="itm"><option value="1">Road</option><option value="2">Rail</option><option value="3">Air</option><option value="4">Ship</option></select></div>
     <div><label>Distance, km <span class="muted">(0 = portal works it out)</span></label><input id="idist" inputmode="numeric"></div>
     <div><label>Vehicle type</label><select id="ivt"><option value="R">Regular</option><option value="O">Over-dimensional cargo</option></select></div></div></details>
-   <div class="row"><button class="b p" onclick="iSave()">${IEDIT?"Update":"Save"}</button><button class="b" onclick="IEDIT=null;IL=[];invoices()">${IEDIT?"Cancel edit":"Clear"}</button><span id="itot" class="tot"></span></div></div>`:""}
+   <div class="row"><button class="b p" data-save onclick="iSave()">${IEDIT?"Update":"Save"}</button><button class="b" data-cancel onclick="IEDIT=null;IL=[];invoices()">${IEDIT?"Cancel edit":"Clear"}</button><span id="itot" class="tot"></span></div></div>`:""}
   <div class="card"><h3>Recent documents</h3>${table(["Date","Type","No.","Ref","Party","Taxable","CGST","SGST","IGST","Total","Due",""],R.map(r=>`<tr><td>${r.date}</td><td>${KIND_LABEL[r.kind]||r.kind}</td><td>${r.number}</td><td>${esc(r.ref)}</td><td>${esc(r.party)}</td><td class="n">${r.taxable}</td><td class="n">${r.cgst}</td><td class="n">${r.sgst}</td><td class="n">${r.igst}</td><td class="n">${r.total}</td><td>${r.due_date}</td><td><button class="b" onclick="invPreview(${r.id})">Preview / Print</button> ${W?`<button class="b" onclick="iEdit(${r.id})">Edit</button>`:""} ${delBtn("iDel",r.id)}</td></tr>`),[5,6,7,8,9])}</div>`;
   if(W){iTax(!IEDIT);iPrev()}
 }
@@ -454,7 +549,7 @@ function iAdd(){
   IL.push({item_id:$("#ii").value,qty:$("#iqq").value,rate:$("#irt").value||"0",gst_rate:$("#ig").value,disc_pct:$("#idp").value,disc_amt:$("#ida").value,
     godown_id:$("#igd")?$("#igd").value:"",batch_no:$("#ibt").value,expiry:$("#iex").value});
   $("#ibt").value="";$("#iex").value="";
-  $("#ii").value="";$("#iqq").value="1";$("#irt").value="";$("#idp").value="";$("#ida").value="";iItem();iPrev();
+  $("#ii").value="";$("#iqq").value="1";$("#irt").value="";$("#idp").value="";$("#ida").value="";kbSync();iItem();iPrev();
 }
 // Invoice-level options read from the form (blank credit days = use the party's default).
 function iOpts(){
@@ -490,7 +585,7 @@ const iEdit=guard(async id=>{
   $("#ist").value=inv.ship_to;$("#itr").value=inv.transporter;$("#ivn").value=inv.vehicle_no;$("#ilr").value=inv.lr_no;$("#itid").value=inv.trans_id||"";$("#itm").value=inv.trans_mode||"1";$("#idist").value=inv.distance||"";$("#ivt").value=inv.veh_type||"R";
   if(inv.ship_to||inv.transporter||inv.vehicle_no||inv.lr_no||inv.trans_id||inv.pos)$("#iopt").open=true;
   if($("#icc"))$("#icc").value=v.allocs.length?String(v.allocs[0].cc_id):"";
-  iParty();window.scrollTo(0,0);
+  kbSync();iParty();window.scrollTo(0,0);
 });
 const iSave=guard(async()=>{
   const body={date:$("#id").value,party_id:$("#ip").value,ref:$("#ir").value,lines:IL,...iOpts()};
