@@ -488,6 +488,9 @@ REPORT_CATALOG = [
     ("Orders", "Pending Purchase Orders", [], True),
     ("Orders", "Order Register", [], False),
     ("Controls", "Cash Limit Exceptions", [], False),
+    ("Cost Centres", "Cost Centre Summary", [], False),
+    ("Cost Centres", "Cost Centre Breakup", ["cc"], False),
+    ("Cost Centres", "Cost Centre Vouchers", ["cc"], False),
 ]
 REPORT_NAMES = [n for _, n, _, _ in REPORT_CATALOG]
 # The desktop window has one ledger selector only, so it offers the reports that need nothing more.
@@ -498,7 +501,7 @@ def report_catalog():
     return [{"category": c, "name": n, "params": p, "asof": a} for c, n, p, a in REPORT_CATALOG]
 
 
-def run_report(b: Books, name: str, start: str, end: str, ledger_id=None, group=None, item_id=None, vtype=None) -> Report:
+def run_report(b: Books, name: str, start: str, end: str, ledger_id=None, group=None, item_id=None, vtype=None, cc_id=None) -> Report:
     """Run a report by display name. `start`/`end` are ISO dates (end doubles as 'as on')."""
     from . import reports_tally as t
     if name == "Day Book":
@@ -519,6 +522,13 @@ def run_report(b: Books, name: str, start: str, end: str, ledger_id=None, group=
         return stock_summary(b, end)
     if name == "Cash Limit Exceptions":
         return cash_exceptions(b, start, end)
+    if name.startswith("Cost Centre "):
+        from . import costcentres as cc
+        if name == "Cost Centre Summary":
+            return cc.summary(b, start, end)
+        if not cc_id:
+            raise ValueError("Choose a cost centre.")
+        return (cc.breakup if name.endswith("Breakup") else cc.vouchers)(b, int(cc_id), start, end)
     if name in ("GSTR-2B Reconciliation", "GSTR-2B ITC Summary"):
         from . import gstr2b
         return (gstr2b.reconciliation if name.endswith("Reconciliation") else gstr2b.itc_summary)(b, end[:7])

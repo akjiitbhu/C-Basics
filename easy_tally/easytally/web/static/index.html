@@ -141,7 +141,7 @@ async function picker(){
    <div class="row"><input type="file" id="rf" accept=".zip,.db" style="width:auto"><button class="b" onclick="restoreFile('rf')">Restore</button></div>`:""}</div>`;
 }
 // Anything half-finished belongs to one company: never carry it into another one.
-function resetState(){G2={period:"",filter:"problems"};OL=[];OEDIT=null;OPEN_ORD=null;ODRAFT=null;ORDF={kind:"",pending:true};VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
+function resetState(){G2={period:"",filter:"problems"};OL=[];OEDIT=null;OPEN_ORD=null;ODRAFT=null;ORDF={kind:"",pending:true};VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:"",cc:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
 const openCo=guard(async s=>{await api("/api/company/open",{slug:s});resetState();await start()});
 const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value,state:$("#cs").value,gstin:$("#cg").value});resetState();await start();toast("Company created. Rate-wise GST ledgers (Output / Input CGST 9%, IGST 18%...) are ready under Duties & Taxes.")});
 const switchCompany=guard(async()=>{await api("/api/company/close",{});resetState();await start()});
@@ -170,7 +170,7 @@ const pvEsc=e=>{if(e.key==="Escape")pvClose()};
 let LEDIT=null, LDATA=[], TS=[];
 const tsOpts=(kind,sel)=>`<option value="">None</option>`+TS.filter(t=>(t.active||String(t.id)===String(sel))&&(!kind||t.kind===kind)).map(t=>`<option value="${t.id}"${String(t.id)===String(sel)?" selected":""}>${esc(t.code)} (${t.kind} ${t.rate}%)</option>`).join("");
 async function masters(){
-  const [L,I,TS0]=await Promise.all([api("/api/ledgers"),api("/api/items"),api("/api/taxsections")]);LDATA=L;TS=TS0;
+  const [L,I,TS0]=await Promise.all([api("/api/ledgers"),api("/api/items"),api("/api/taxsections"),loadCC()]);LDATA=L;TS=TS0;
   const W=can("write");
   $("#main").innerHTML=`<div class="two">
   <div class="card"><h3>Ledgers</h3>
@@ -186,6 +186,7 @@ async function masters(){
    <div><label>City</label><input id="lci"></div><div><label>PIN code</label><input id="lpc" maxlength="6" inputmode="numeric"></div></div>
    <div class="row"><button class="b p" id="lbtn" onclick="addLedger()">Add ledger</button><button class="b" id="lcancel" style="display:none" onclick="masters()">Cancel edit</button></div><br>`:""}
    ${table(["Name","Group","Opening","GSTIN","PAN","Credit days",""],L.map(l=>`<tr><td>${esc(l.name)}</td><td>${esc(l.group)}</td><td class="n">${esc(l.opening)}</td><td>${esc(l.gstin)}</td><td>${esc(l.pan)}</td><td class="n">${l.credit_days||""}</td><td>${W?`<button class="b" onclick="editLedger(${l.id})">Edit</button> `:""}${delBtn("delLedger",l.id)}</td></tr>`),[2,5])}</div>
+  ${ccCard(W)}
   <div class="card"><h3>Stock items and services</h3>
    ${W?`<div class="grid"><div><label>Item name</label><input id="in"></div><div><label>Unit</label><input id="iu" value="Nos"></div>
    <div><label>HSN / SAC</label><input id="ih"></div><div><label>GST %</label><select id="ir">${sopts(META.gst_rates.map(String),"18")}</select></div>
@@ -249,15 +250,17 @@ let VL=[], LEDG=[], VEDIT=null;
 const paise=s=>Math.round(parseFloat(String(s).replace(/,/g,""))*100)||0;
 const money=p=>(p/100).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
 async function vouchers(){
-  const [V,L]=await Promise.all([api("/api/vouchers"),api("/api/ledgers")]);LEDG=L;
+  const [V,L]=await Promise.all([api("/api/vouchers"),api("/api/ledgers"),loadCC()]).then(([a,b])=>[a,b]);LEDG=L;
   const W=can("write");
   $("#main").innerHTML=`${W?`<div class="card"><h3>${VEDIT?"Edit voucher":"New voucher"}</h3>
    <div class="grid"><div><label>Type</label><select id="vt" ${VEDIT?"disabled":""}>${sopts(META.vtypes,"Payment")}</select></div>
    <div><label>Date</label><input type="date" id="vd" value="${today()}"></div>
    <div style="grid-column:span 2"><label>Narration</label><input id="vn"></div><div><label>Ref / cheque no.</label><input id="vr"></div></div>
-   <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Ledger</label><select id="vl">${opts(L,"id","name","","Select ledger…")}</select></div>
+   <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Ledger</label><select id="vl" onchange="vLed()">${opts(L,"id","name","","Select ledger…")}</select></div>
    <div><label>Dr / Cr</label><select id="vs"><option>Dr</option><option>Cr</option></select></div>
-   <div><label>Amount</label><input id="va" inputmode="decimal"></div><div><button class="b" onclick="vAdd()">Add line</button></div></div>
+   <div><label>Amount</label><input id="va" inputmode="decimal"></div>
+   ${CCS.length?`<div id="vccw" style="display:none"><label>Cost centre</label><select id="vcc">${ccOpts("","(none)")}</select></div>`:""}
+   <div><button class="b" onclick="vAdd()">Add line</button></div></div>
    <div id="vlines"></div><div id="vcash" class="bad" style="margin-top:6px"></div>
    <div class="muted" style="font-size:12px;margin-top:4px">${esc(cashNote())}</div>
    <div class="row"><button class="b p" onclick="vSave()">${VEDIT?"Update voucher":"Save voucher"}</button><button class="b" onclick="VEDIT=null;VL=[];vouchers()">${VEDIT?"Cancel edit":"Clear"}</button><span id="vtot" class="tot"></span></div></div>`:""}
@@ -267,28 +270,35 @@ async function vouchers(){
 function vRender(){
   const dr=VL.filter(l=>l.side==="Dr").reduce((a,l)=>a+paise(l.amount),0),cr=VL.filter(l=>l.side==="Cr").reduce((a,l)=>a+paise(l.amount),0);
   const cc=cashCheck(VL);
-  $("#vlines").innerHTML=VL.length?table(["Ledger","Dr/Cr","Amount",""],VL.map((l,i)=>`<tr><td>${esc(l.name)}</td><td>${l.side}</td><td class="n${cc.flags[i]?" red":""}">${money(paise(l.amount))}${cc.flags[i]?" ⚠":""}</td><td><button class="b d" onclick="VL.splice(${i},1);vRender()">Remove</button></td></tr>`),[2]):"";
+  $("#vlines").innerHTML=VL.length?table(["Ledger","Dr/Cr","Amount",""],VL.map((l,i)=>`<tr><td>${esc(l.name)}${l.cc?` <span class="muted">· ${esc(ccName(l.cc))}</span>`:""}</td><td>${l.side}</td><td class="n${cc.flags[i]?" red":""}">${money(paise(l.amount))}${cc.flags[i]?" ⚠":""}</td><td><button class="b d" onclick="VL.splice(${i},1);vRender()">Remove</button></td></tr>`),[2]):"";
   $("#vcash").innerHTML=cc.msgs.map(m=>`<div class="red">⚠ ${esc(m)}</div>`).join("");
   $("#vtot").textContent=`Dr ${money(dr)}   Cr ${money(cr)}   ${dr===cr&&dr?"✓ balanced":"difference "+money(Math.abs(dr-cr))}`;
 }
+function vLed(){const w=$("#vccw");if(w){const on=isPL($("#vl").value);w.style.display=on?"":"none";if(!on)$("#vcc").value=""}}
 function vAdd(){
   const id=$("#vl").value;if(!id)return toast("Choose a ledger",true);
   if(paise($("#va").value)<=0)return toast("Enter an amount greater than zero",true);
   const led=LEDG.find(l=>String(l.id)===id);
-  VL.push({ledger_id:id,name:led.name,group:led.group,side:$("#vs").value,amount:$("#va").value});
+  VL.push({ledger_id:id,name:led.name,group:led.group,side:$("#vs").value,amount:$("#va").value,cc:$("#vcc")?$("#vcc").value:""});
   const dr=VL.filter(l=>l.side==="Dr").reduce((a,l)=>a+paise(l.amount),0),cr=VL.filter(l=>l.side==="Cr").reduce((a,l)=>a+paise(l.amount),0);
-  $("#vs").value=dr>cr?"Cr":"Dr";$("#va").value=dr!==cr?(Math.abs(dr-cr)/100).toFixed(2):"";$("#vl").value="";vRender();
+  $("#vs").value=dr>cr?"Cr":"Dr";$("#va").value=dr!==cr?(Math.abs(dr-cr)/100).toFixed(2):"";$("#vl").value="";if($("#vcc")){$("#vcc").value="";vLed()}vRender();
 }
 const vEdit=guard(async id=>{
   const v=await api("/api/voucher?id="+id);
   await vouchers();                       // loads LEDG so each line can be matched to its group
-  VEDIT=id;VL=v.entries.map(e=>({ledger_id:String(e.ledger_id),name:e.name,group:(LEDG.find(l=>l.id===e.ledger_id)||{}).group,side:e.side,amount:e.amount}));
+  VEDIT=id;VSPLIT=false;
+  VL=v.entries.map(e=>{
+    const al=v.allocs.filter(a=>a.ledger_id===e.ledger_id),one=al.length===1&&Math.abs(al[0].amount-Number(e.amount))<0.005;
+    if(al.length&&!one)VSPLIT=true;                 // a line split between centres: leave its tags exactly as they are
+    return {ledger_id:String(e.ledger_id),name:e.name,group:(LEDG.find(l=>l.id===e.ledger_id)||{}).group,side:e.side,amount:e.amount,cc:one?String(al[0].cc_id):""};
+  });
   await vouchers();
   $("#vt").innerHTML=sopts([...new Set([v.vtype,...META.vtypes])],v.vtype);
   $("#vd").value=v.date;$("#vn").value=v.narration;$("#vr").value=v.ref;vRender();window.scrollTo(0,0);
 });
 const vSave=guard(async()=>{
   const body={date:$("#vd").value,narration:$("#vn").value,ref:$("#vr").value,lines:VL};
+  if(!(VEDIT&&VSPLIT))body.allocs=VL.filter(l=>l.cc).map(l=>({ledger_id:l.ledger_id,cc_id:l.cc,amount:l.amount}));
   const send=extra=>VEDIT?api("/api/vouchers/update",{id:VEDIT,...body,...extra}):api("/api/vouchers",{vtype:$("#vt").value,...body,...extra});
   try{await send({})}
   catch(e){
@@ -299,15 +309,37 @@ const vSave=guard(async()=>{
     await send({confirm_cash:true});
   }
   toast(VEDIT?"Voucher updated":"Voucher saved");
-  VEDIT=null;VL=[];vouchers();
+  VEDIT=null;VL=[];VSPLIT=false;vouchers();
 });
 const vDel=guard(async id=>{if(confirm("Delete this voucher?")){await api("/api/vouchers/delete",{ids:[id]});if(VEDIT===id){VEDIT=null;VL=[]}vouchers()}});
+
+/* ---------- cost centres ---------- */
+let CCS=[], CCEDIT=null, VSPLIT=false;
+const loadCC=async()=>{CCS=await api("/api/costcentres")};
+const ccOpts=(sel,blank)=>`<option value="">${blank}</option>`+CCS.map(c=>`<option value="${c.id}"${String(sel)===String(c.id)?" selected":""}>${"&nbsp;&nbsp;&nbsp;".repeat(c.depth)}${esc(c.name)}</option>`).join("");
+const isPL=id=>{const l=LEDG.find(x=>String(x.id)===String(id));return l&&(l.nature==="Income"||l.nature==="Expense")};
+const ccName=id=>(CCS.find(c=>String(c.id)===String(id))||{}).path||"";
+function ccCard(W){
+  return `<div class="card"><h3>Cost centres</h3>
+   <p class="muted" style="margin-top:0">Charge income and expense to a project, branch, department or vehicle. Tag a line when you enter a voucher or invoice, then see the profit of each under <i>Reports &amp; GST &gt; Cost Centres</i>. A centre can sit under another (a parent shows the total of its children).</p>
+   ${W?`<div class="grid"><div><label>Name</label><input id="ccn" maxlength="60"></div><div><label>Under <span class="muted">(optional)</span></label><select id="ccp">${ccOpts(CCEDIT?(CCS.find(c=>c.id===CCEDIT)||{}).parent_id:"","— top level —")}</select></div>
+   <div class="row" style="margin:0;align-self:end"><button class="b p" id="ccbtn" onclick="ccSave()">${CCEDIT?"Update":"Add cost centre"}</button>${CCEDIT?`<button class="b" onclick="CCEDIT=null;masters()">Cancel</button>`:""}</div></div><br>`:""}
+   ${CCS.length?table(["Cost centre",""],CCS.map(c=>`<tr><td style="padding-left:${12+c.depth*22}px">${esc(c.name)}</td><td>${W?`<button class="b" onclick="ccEdit(${c.id})">Edit</button> ${delBtn("ccDel",c.id)}`:""}</td></tr>`)):`<p class="muted">None yet.</p>`}</div>`;
+}
+const ccEdit=id=>{CCEDIT=id;masters().then(()=>{$("#ccn").value=CCS.find(c=>c.id===id).name;$("#ccn").focus()})};
+const ccSave=guard(async()=>{
+  const name=$("#ccn").value,parent_id=$("#ccp").value||null;
+  if(CCEDIT){await api("/api/costcentres/update",{id:CCEDIT,name,parent_id});CCEDIT=null;toast("Cost centre updated")}
+  else{await api("/api/costcentres",{name,parent_id});toast("Cost centre added")}
+  masters();
+});
+const ccDel=guard(async id=>{await api("/api/costcentres/delete",{id});masters()});
 
 /* ---------- invoices, credit & debit notes ---------- */
 let IL=[], ITEMS=[], PARTIES=[], IEDIT=null, GODS=[];
 const IDEF={ship_to:"",vehicle_no:"",transporter:"",lr_no:"",trans_id:"",trans_mode:"1",distance:"",veh_type:"R"};
 async function invoices(){
-  const [R,L,I,G,TS1]=await Promise.all([api("/api/invoices"),api("/api/ledgers"),api("/api/items"),api("/api/godowns"),api("/api/taxsections")]);
+  const [R,L,I,G,TS1]=await Promise.all([api("/api/invoices"),api("/api/ledgers"),api("/api/items"),api("/api/godowns"),api("/api/taxsections"),loadCC()]);
   GODS=G;TS=TS1;ITEMS=I;PARTIES=L.filter(l=>l.group==="Sundry Debtors"||l.group==="Sundry Creditors");
   const W=can("write"),D=ODRAFT&&!IEDIT?ODRAFT:null;
   if(D)IL=D.lines.map(l=>({item_id:String(l.item_id),qty:l.qty,rate:l.rate,gst_rate:(ITEMS.find(x=>x.id===l.item_id)||{gst_rate:18}).gst_rate,disc_pct:l.disc_pct,disc_amt:"",godown_id:"",batch_no:"",expiry:""}));
@@ -317,7 +349,8 @@ async function invoices(){
    <div><label>Date</label><input type="date" id="id" value="${today()}" onchange="iPrev()"></div>
    <div style="grid-column:span 2"><label>Party (debtor / creditor)</label><select id="ip" onchange="iParty()">${opts(PARTIES,"id","name",D?D.party_id:"","Select party…")}</select></div>
    <div><label>Document no. <span class="muted">(blank = automatic)</span></label><input id="ir"></div>
-   <div id="itsw" style="display:none"><label id="itsl">TDS section</label><select id="its" onchange="iPrev()"></select></div></div>
+   <div id="itsw" style="display:none"><label id="itsl">TDS section</label><select id="its" onchange="iPrev()"></select></div>
+   ${CCS.length?`<div><label>Cost centre <span class="muted">(sale / purchase value)</span></label><select id="icc">${ccOpts("","(none)")}</select></div>`:""}</div>
    <div class="grid" style="margin-top:10px"><div style="grid-column:span 2"><label>Item / service</label><select id="ii" onchange="iItem()">${opts(I,"id","name","","Select item…")}</select></div>
    <div><label>Qty</label><input id="iqq" value="1"></div><div><label>Rate</label><input id="irt" inputmode="decimal"></div>
    <div><label>Discount %</label><input id="idp" inputmode="decimal" placeholder="0" oninput="if(this.value)$('#ida').value=''"></div>
@@ -371,6 +404,10 @@ function iAdd(){
 }
 // Invoice-level options read from the form (blank credit days = use the party's default).
 function iOpts(){
+  const cc=$("#icc")?{cost_centre:$("#icc").value||""}:{};
+  return {...iOpts0(),...cc};
+}
+function iOpts0(){
   const ro=$("#iro").value;
   return {pos:$("#ipos").value,credit_days:$("#icd").value,round_off:ro===""?null:ro==="1",
           ship_to:$("#ist").value,transporter:$("#itr").value,vehicle_no:$("#ivn").value,lr_no:$("#ilr").value,trans_id:$("#itid").value,trans_mode:$("#itm").value,distance:Number($("#idist").value||0),veh_type:$("#ivt").value,
@@ -398,6 +435,7 @@ const iEdit=guard(async id=>{
   $("#icd").value=inv.credit_days||"";$("#ipos").value=inv.pos||"";$("#iro").value=inv.round_off?"1":"";
   $("#ist").value=inv.ship_to;$("#itr").value=inv.transporter;$("#ivn").value=inv.vehicle_no;$("#ilr").value=inv.lr_no;$("#itid").value=inv.trans_id||"";$("#itm").value=inv.trans_mode||"1";$("#idist").value=inv.distance||"";$("#ivt").value=inv.veh_type||"R";
   if(inv.ship_to||inv.transporter||inv.vehicle_no||inv.lr_no||inv.trans_id||inv.pos)$("#iopt").open=true;
+  if($("#icc"))$("#icc").value=v.allocs.length?String(v.allocs[0].cc_id):"";
   iParty();window.scrollTo(0,0);
 });
 const iSave=guard(async()=>{
@@ -617,17 +655,18 @@ const rvPost=guard(async()=>{
 });
 
 /* ---------- reports & GST returns ---------- */
-let RQ={name:"Day Book",start:fyStart(),end:today(),ledger:"",group:"",item:"",vtype:""}, RL=[], RITEMS=[], RHIST=[];
+let RQ={name:"Day Book",start:fyStart(),end:today(),ledger:"",group:"",item:"",vtype:"",cc:""}, RL=[], RITEMS=[], RHIST=[];
 const NUMCOL=/^(Debit|Credit|Amount|Balance|Taxable|CGST|SGST|IGST|Value|Avg Cost|Closing Qty|Inward|Outward|Outstanding|Pending|Advance|0-30|31-60|61-90|Over 90|Limit|Age \(days\)|Opening|Closing|Receipts|Payments|Receipts \(Dr\)|Payments \(Cr\)|Sold qty|Sales value|Purchased qty|Purchase value|Qty|Total|Rate)$/;
 const catSel=sel=>[...new Set(META.report_catalog.map(c=>c.category))].map(c=>`<optgroup label="${esc(c)}">${META.report_catalog.filter(x=>x.category===c).map(x=>`<option${x.name===sel?" selected":""}>${esc(x.name)}</option>`).join("")}</optgroup>`).join("");
 async function reports(){
-  [RL,RITEMS]=await Promise.all([api("/api/ledgers"),api("/api/items")]);
+  [RL,RITEMS]=await Promise.all([api("/api/ledgers"),api("/api/items"),loadCC()]);
   const lastMonth=(()=>{const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-1);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")})();
   $("#main").innerHTML=`<div class="card"><div class="grid"><div><label>Report</label><select id="rn" onchange="rParams()">${catSel(RQ.name)}</select></div>
    <div id="rfrom"><label>From</label><input type="date" id="rs" value="${RQ.start}"></div><div><label id="rtolab">To</label><input type="date" id="re" value="${RQ.end}"></div>
    <div id="prl"><label>Ledger</label><select id="rl">${opts(RL,"id","name",RQ.ledger,"—")}</select></div>
    <div id="prg"><label>Group</label><select id="rg"><option value="">(all primary groups)</option>${sopts([...META.groups].sort(),RQ.group)}</select></div>
    <div id="pri"><label>Item</label><select id="ri">${opts(RITEMS,"id","name",RQ.item,"—")}</select></div>
+   <div id="prc"><label>Cost centre</label><select id="rcc">${ccOpts(RQ.cc,"—")}</select></div>
    <div id="prv"><label>Voucher type</label><select id="rv">${opts([...META.vtypes,...META.invoice_kinds].map(x=>({x})),"x","x",RQ.vtype,"—")}</select></div>
    <div class="row" style="margin:0">${RHIST.length?`<button class="b" onclick="rBack()">◀ Back</button>`:""}<button class="b p" onclick="runReport()">Run</button><a class="b" id="csv" href="#">Export CSV</a></div></div>
    <p class="muted" style="margin:8px 0 0">Click a <a href="#" class="dl" onclick="return false">highlighted</a> name or number to open its ledger, group, item or voucher. <b>Back</b> returns to the previous report.</p></div><div id="rout"></div>
@@ -641,14 +680,14 @@ async function reports(){
 // Show only the controls the chosen report needs; "as on" reports have no From date.
 function rParams(){
   const c=META.report_catalog.find(x=>x.name===$("#rn").value)||{params:[],asof:false};
-  [["prl","ledger"],["prg","group"],["pri","item"],["prv","vtype"]].forEach(([id,p])=>$("#"+id).style.display=c.params.includes(p)?"":"none");
+  [["prl","ledger"],["prg","group"],["pri","item"],["prv","vtype"],["prc","cc"]].forEach(([id,p])=>$("#"+id).style.display=c.params.includes(p)?"":"none");
   $("#rfrom").style.display=c.asof?"none":"";$("#rtolab").textContent=c.asof?"As on":"To";
 }
 const needText=(name)=>{const p=(META.report_catalog.find(c=>c.name===name)||{params:[]}).params;
-  return p.includes("ledger")&&!RQ.ledger?"a customer, supplier or other ledger":p.includes("item")&&!RQ.item?"an item":p.includes("vtype")&&!RQ.vtype?"a voucher type":null};
+  return p.includes("ledger")&&!RQ.ledger?"a customer, supplier or other ledger":p.includes("item")&&!RQ.item?"an item":p.includes("vtype")&&!RQ.vtype?"a voucher type":p.includes("cc")&&!RQ.cc?"a cost centre":null};
 const runReport=guard(async(quiet)=>{
-  RQ={name:$("#rn").value,start:$("#rs").value,end:$("#re").value,ledger:$("#rl").value,group:$("#rg").value,item:$("#ri").value,vtype:$("#rv").value};
-  const qs=new URLSearchParams({name:RQ.name,start:RQ.start,end:RQ.end,ledger_id:RQ.ledger,group:RQ.group,item_id:RQ.item,vtype:RQ.vtype}).toString();
+  RQ={name:$("#rn").value,start:$("#rs").value,end:$("#re").value,ledger:$("#rl").value,group:$("#rg").value,item:$("#ri").value,vtype:$("#rv").value,cc:$("#rcc").value};
+  const qs=new URLSearchParams({name:RQ.name,start:RQ.start,end:RQ.end,ledger_id:RQ.ledger,group:RQ.group,item_id:RQ.item,vtype:RQ.vtype,cc_id:RQ.cc}).toString();
   $("#csv").href="/api/report.csv?"+qs;
   const missing=needText(RQ.name);
   if(quiet===true&&missing){$("#rout").innerHTML=`<div class="card muted">Choose ${missing} above, then press Run.</div>`;return}
@@ -669,6 +708,7 @@ function drill(kind,id){
   else if(kind==="bills")RQ={...RQ,name:"Outstanding Bills",ledger:String(id)};
   else if(kind==="group")RQ={...RQ,name:"Group Summary",group:String(id)};
   else if(kind==="item")RQ={...RQ,name:"Stock Ledger",item:String(id)};
+  else if(kind==="cc")RQ={...RQ,name:"Cost Centre Breakup",cc:String(id)};
   reports();window.scrollTo(0,0);
 }
 function rBack(){if(RHIST.length){RQ=RHIST.pop();reports()}}

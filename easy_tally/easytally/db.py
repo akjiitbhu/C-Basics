@@ -147,6 +147,23 @@ CREATE TABLE IF NOT EXISTS gstr2b_imports (
     skipped TEXT NOT NULL DEFAULT '{}',        -- sections in the file that are not reconciled, with counts (JSON)
     imported_at TEXT NOT NULL
 );
+-- Cost centres: income and expense can be tagged to a project, branch, department or vehicle.
+CREATE TABLE IF NOT EXISTS cost_centres (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    parent_id INTEGER REFERENCES cost_centres(id)
+);
+-- Part of one voucher line (a ledger's entry) charged to a cost centre. Signed like entries: Dr positive, Cr negative.
+CREATE TABLE IF NOT EXISTS cost_allocs (
+    id INTEGER PRIMARY KEY,
+    voucher_id INTEGER NOT NULL REFERENCES vouchers(id) ON DELETE CASCADE,
+    ledger_id INTEGER NOT NULL REFERENCES ledgers(id),
+    cc_id INTEGER NOT NULL REFERENCES cost_centres(id),
+    amount INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cost_allocs_cc ON cost_allocs(cc_id);
+CREATE INDEX IF NOT EXISTS idx_cost_allocs_voucher ON cost_allocs(voucher_id);
+
 CREATE TABLE IF NOT EXISTS gstr2b_docs (
     id INTEGER PRIMARY KEY,
     import_id INTEGER NOT NULL REFERENCES gstr2b_imports(id) ON DELETE CASCADE,
@@ -398,7 +415,7 @@ def connect(path) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def migrate(conn: sqlite3.Connection):

@@ -11,7 +11,7 @@ import tempfile
 import threading
 from calendar import monthrange
 
-from .. import auth, backup, db, einvoice, gst_returns, gstr2b, orders, reports, tally_xml, tds
+from .. import auth, backup, costcentres, db, einvoice, gst_returns, gstr2b, orders, reports, tally_xml, tds
 from datetime import date
 
 from ..accounting import INVOICE_KINDS, Books, CashLimitError, display_date, fy_start, parse_date
@@ -241,7 +241,7 @@ class Api:
     def ledgers(self, q, body, raw):
         return [{"id": l["id"], "name": l["name"], "group": l["group_name"],
                  "opening": fmt_dr_cr(l["opening"]), "gstin": l["gstin"], "state": l["state"],
-                "credit_days": l["credit_days"], "pan": l["pan"], "tax_section_id": l["tax_section_id"] or "",
+                "credit_days": l["credit_days"], "pan": l["pan"], "tax_section_id": l["tax_section_id"] or "", "nature": l["nature"],
                 "address": l["address"], "city": l["city"], "pincode": l["pincode"]}
                 for l in self._b().ledgers(q.get("group"))]
 
@@ -314,13 +314,36 @@ class Api:
     def voucher_add(self, q, body, raw):
         vid = self._b().add_voucher(body.get("vtype", ""), body.get("date", ""), self._voucher_lines(body),
                                     body.get("narration", ""), body.get("ref", ""),
-                                    cash_check="confirmed" if body.get("confirm_cash") else "ask")
+                                    cash_check="confirmed" if body.get("confirm_cash") else "ask", allocs=self._allocs(body))
         return {"id": vid}
 
     def voucher_update(self, q, body, raw):
         self._b().update_voucher(_int(body.get("id")), body.get("date", ""), self._voucher_lines(body),
                                  body.get("narration", ""), body.get("ref", ""),
-                                 cash_check="confirmed" if body.get("confirm_cash") else "ask")
+                                 cash_check="confirmed" if body.get("confirm_cash") else "ask", allocs=self._allocs(body))
+        return {"ok": True}
+
+    @staticmethod
+    def _allocs(body):
+        """Cost-centre tags: [{ledger_id, cc_id, amount}]. Absent = leave a voucher's tags alone; [] = remove them."""
+        if "allocs" not in body:
+            return None
+        return [(_int(a.get("ledger_id"), "ledger"), _int(a.get("cc_id"), "cost centre"), a.get("amount")) for a in body["allocs"] or []]
+
+    # ---- cost centres ----------------------------------------------------------
+    def cc_list(self, q, body, raw):
+        return costcentres.centres(self._b())
+
+    def cc_add(self, q, body, raw):
+        return {"id": costcentres.add(self._b(), body.get("name"), body.get("parent_id"))}
+
+    def cc_update(self, q, body, raw):
+        kw = {"parent_id": body["parent_id"]} if "parent_id" in body else {}
+        costcentres.update(self._b(), _int(body.get("id")), body.get("name"), **kw)
+        return {"ok": True}
+
+    def cc_delete(self, q, body, raw):
+        costcentres.delete(self._b(), _int(body.get("id")))
         return {"ok": True}
 
     def voucher_delete(self, q, body, raw):
@@ -344,6 +367,8 @@ class Api:
              "vehicle_no": body.get("vehicle_no"), "transporter": body.get("transporter"), "lr_no": body.get("lr_no"),
              "trans_id": body.get("trans_id"), "trans_mode": body.get("trans_mode"), "distance": body.get("distance"),
              "veh_type": body.get("veh_type")}
+        if "cost_centre" in body:                    # likewise for the cost centre
+            o["cost_centre"] = body.get("cost_centre")
         if "order_id" in body:                       # absent on an edit = keep the existing link
             o["order_id"] = body.get("order_id")
         if "tax_section" in body:                    # likewise for the TDS / TCS section
@@ -774,7 +799,7 @@ class Api:
     def _report(self, q):
         return reports.run_report(self._b(), q.get("name", ""), parse_date(q.get("start", "")),
                                   parse_date(q.get("end", "")), q.get("ledger_id") or None, group=q.get("group") or None,
-                                  item_id=q.get("item_id") or None, vtype=q.get("vtype") or None)
+                                  item_id=q.get("item_id") or None, vtype=q.get("vtype") or None, cc_id=q.get("cc_id") or None)
 
     def report(self, q, body, raw):
         r = self._report(q)
@@ -890,6 +915,8 @@ ROUTES = {
     ("POST", "/api/invoices/preview"): (Api.invoice_preview, "read"), ("GET", "/api/invoice.pdf"): (Api.invoice_pdf, "read"),
     ("GET", "/api/invoice.html"): (Api.invoice_html, "read"),
     ("GET", "/api/year/preview"): (Api.year_preview, "admin"), ("POST", "/api/year/close"): (Api.year_close, "admin"),
+    ("GET", "/api/costcentres"): (Api.cc_list, "read"), ("POST", "/api/costcentres"): (Api.cc_add, "write"),
+    ("POST", "/api/costcentres/update"): (Api.cc_update, "write"), ("POST", "/api/costcentres/delete"): (Api.cc_delete, "delete"),
     ("GET", "/api/einvoice"): (Api.einv_list, "read"), ("GET", "/api/einvoice/check"): (Api.einv_check, "read"),
     ("GET", "/api/einvoice.json"): (Api.einv_json, "read"), ("GET", "/api/ewaybill.json"): (Api.ewb_json, "read"),
     ("POST", "/api/einvoice/record"): (Api.einv_record, "write"), ("POST", "/api/einvoice/clear"): (Api.einv_clear, "write"),
@@ -933,6 +960,7 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
+    "/api/costcentres": "Cost centre added", "/api/costcentres/update": "Cost centre changed", "/api/costcentres/delete": "Cost centre deleted",
     "/api/einvoice/record": "E-invoice / e-way bill details recorded", "/api/einvoice/clear": "E-invoice / e-way bill details cleared",
     "/api/gstr2b/import": "GSTR-2B imported", "/api/gstr2b/link": "GSTR-2B document matched by hand",
     "/api/gstr2b/unlink": "GSTR-2B match removed", "/api/gstr2b/delete": "GSTR-2B import deleted",

@@ -483,11 +483,12 @@ class Books:
             raise ValueError(f"The books are locked up to {display_date(lock)} (year closed). "
                              "An administrator can change the lock date in Admin > Financial year.")
 
-    def add_voucher(self, vtype, vdate, entries, narration="", ref="", _commit=True, cash_check="ask") -> int:
+    def add_voucher(self, vtype, vdate, entries, narration="", ref="", _commit=True, cash_check="ask", allocs=None) -> int:
         """entries: [(ledger_id, 'Dr'|'Cr', amount_in_rupees), ...]. Dr total must equal Cr total.
 
         cash_check: 'ask' raises CashLimitError when a cash limit is broken (the caller can confirm and retry),
         'confirmed' accepts warnings unless the company blocks them, 'skip' ignores limits (historic imports).
+        allocs: [(ledger_id, cost_centre_id, amount)] tags part of an income / expense line to cost centres.
         """
         iso = parse_date(vdate)
         self._check_lock(iso)
@@ -500,6 +501,14 @@ class Books:
         vid = cur.lastrowid
         self.conn.executemany("INSERT INTO entries(voucher_id, ledger_id, amount) VALUES (?,?,?)",
                               [(vid, lid, a) for lid, a in signed])
+        if allocs:
+            try:
+                from . import costcentres
+                costcentres.set_allocs(self, vid, allocs)
+            except Exception:
+                if _commit:
+                    self.conn.rollback()
+                raise
         if _commit:
             self.conn.commit()
         return vid
@@ -507,7 +516,7 @@ class Books:
     def _is_invoice(self, voucher_id: int) -> bool:
         return bool(self.conn.execute("SELECT 1 FROM invoices WHERE voucher_id=?", (voucher_id,)).fetchone())
 
-    def update_voucher(self, voucher_id, vdate, entries, narration="", ref="", cash_check="ask"):
+    def update_voucher(self, voucher_id, vdate, entries, narration="", ref="", cash_check="ask", allocs=None):
         """Edit a plain voucher in place (type and number are kept). Invoices use update_invoice."""
         v = self.conn.execute("SELECT * FROM vouchers WHERE id=?", (voucher_id,)).fetchone()
         if not v:
@@ -526,6 +535,11 @@ class Books:
             self.conn.execute("DELETE FROM entries WHERE voucher_id=?", (voucher_id,))
             self.conn.executemany("INSERT INTO entries(voucher_id, ledger_id, amount, bank_date) VALUES (?,?,?,?)",
                                   [(voucher_id, lid, a, cleared.pop((lid, a), None)) for lid, a in signed])
+            from . import costcentres
+            if allocs is None:                          # not given: keep the tags if they still fit the new amounts
+                costcentres.revalidate(self, voucher_id)
+            else:
+                costcentres.set_allocs(self, voucher_id, allocs)
             self.conn.commit()
         except Exception:
             self.conn.rollback()
@@ -543,6 +557,8 @@ class Books:
                            for e in self.conn.execute(
                                "SELECT e.ledger_id, e.amount, l.name FROM entries e JOIN ledgers l "
                                "ON l.id=e.ledger_id WHERE e.voucher_id=? ORDER BY e.id", (voucher_id,))]}
+        from . import costcentres
+        out["allocs"] = costcentres.allocs_of(self, voucher_id)
         inv = self.conn.execute("SELECT * FROM invoices WHERE voucher_id=?", (voucher_id,)).fetchone()
         if inv:
             out["invoice"] = {"kind": inv["kind"], "party_id": inv["party_id"], "pos": inv["pos"],
@@ -836,6 +852,7 @@ class Books:
         """Post a Sales / Purchase invoice or a Credit / Debit Note as a balanced voucher + stock lines.
 
         Options: pos, round_off, credit_days, ship_to, vehicle_no, transporter, lr_no, order_id (the order it bills),
+        cost_centre (id: the sales / purchase value is charged to it),
         tax_section (id of the TDS section on a purchase / TCS section on a sale).
         A sale saved without a number gets the next one from the company's invoice prefix (if one is set).
         """
@@ -852,11 +869,20 @@ class Books:
                 number = self.conn.execute("SELECT number FROM vouchers WHERE id=?", (vid,)).fetchone()["number"]
                 self.conn.execute("UPDATE vouchers SET ref=? WHERE id=?", (f"{prefix}{number:04d}", vid))
             self._write_invoice_rows(vid, kind, party_id, inv, terms)
+            self._invoice_cost_centre(vid, kind, inv, opts.get("cost_centre"))
             self.conn.commit()
         except Exception:
             self.conn.rollback()
             raise
         return vid
+
+    def _invoice_cost_centre(self, vid, kind, inv, cc_id):
+        """Charge the invoice's sales / purchase value (before tax) to one cost centre. None / '' = no centre."""
+        from . import costcentres
+        if cc_id in (None, "", 0, "0"):
+            costcentres.set_allocs(self, vid, [])
+            return
+        costcentres.set_allocs(self, vid, [(self.ledger_id(self._invoice_plan(kind)[0]), int(cc_id), inv["taxable"] / 100)])
 
     def update_invoice(self, voucher_id, vdate, party_id, lines, narration="", ref="", **opts):
         """Replace an invoice's party, items, date, reference and options. Type and number are kept."""
@@ -874,6 +900,9 @@ class Books:
         self._check_lock(iso, self.conn.execute("SELECT date FROM vouchers WHERE id=?", (voucher_id,)).fetchone()["date"])
         if "order_id" not in opts:                       # editing keeps the order link unless told otherwise
             opts["order_id"] = self.conn.execute("SELECT order_id FROM invoices WHERE voucher_id=?", (voucher_id,)).fetchone()[0]
+        if "cost_centre" not in opts:                    # editing keeps the cost centre unless told otherwise
+            cur = self.conn.execute("SELECT cc_id FROM cost_allocs WHERE voucher_id=? ORDER BY id LIMIT 1", (voucher_id,)).fetchone()
+            opts["cost_centre"] = cur["cc_id"] if cur else None
         terms = self._invoice_terms(party_id, iso, opts, kind)
         self._check_stock_for(kind, inv, iso, exclude_voucher=voucher_id)
         signed = self._signed_entries(self._invoice_entries(kind, party_id, inv))
@@ -888,6 +917,7 @@ class Books:
             keep_log = self._einv_log(voucher_id)           # e-way bill details survive an edit (the IRN case is refused above)
             self.conn.execute("DELETE FROM invoices WHERE voucher_id=?", (voucher_id,))
             self._write_invoice_rows(voucher_id, kind, party_id, inv, terms)
+            self._invoice_cost_centre(voucher_id, kind, inv, opts["cost_centre"])
             if keep_log:
                 self.conn.execute("INSERT INTO einvoice_log(voucher_id, irn, ack_no, ack_date, ewb_no, ewb_date, ewb_valid) "
                                   "VALUES (:voucher_id,:irn,:ack_no,:ack_date,:ewb_no,:ewb_date,:ewb_valid)", keep_log)
@@ -1360,6 +1390,8 @@ class Books:
                                                  it["reorder_level"])).lastrowid
                 item_map[it["id"]] = new_item
             from . import inventory
+            for c in self.conn.execute("SELECT * FROM cost_centres ORDER BY id"):       # parents were made before their children
+                nc.execute("INSERT INTO cost_centres(id, name, parent_id) VALUES (?,?,?)", (c["id"], c["name"], c["parent_id"]))
             for g in self.godowns():
                 nc.execute("INSERT OR IGNORE INTO godowns(name) VALUES (?)", (g["name"],))
             new_gods = {r["name"]: r["id"] for r in nc.execute("SELECT id, name FROM godowns")}
