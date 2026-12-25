@@ -11,7 +11,7 @@ import tempfile
 import threading
 from calendar import monthrange
 
-from .. import auth, backup, costcentres, db, einvoice, gst_returns, gstr2b, orders, reports, tally_xml, tds
+from .. import auth, backup, budgets, costcentres, db, einvoice, gst_returns, gstr2b, orders, reports, tally_xml, tds
 from datetime import date
 
 from ..accounting import INVOICE_KINDS, Books, CashLimitError, display_date, fy_start, parse_date
@@ -344,6 +344,32 @@ class Api:
 
     def cc_delete(self, q, body, raw):
         costcentres.delete(self._b(), _int(body.get("id")))
+        return {"ok": True}
+
+    # ---- budgets -----------------------------------------------------------------
+    def budget_list(self, q, body, raw):
+        return budgets.listing(self._b())
+
+    def budget_get(self, q, body, raw):
+        return budgets.get(self._b(), _int(q.get("id")))
+
+    def budget_add(self, q, body, raw):
+        b = self._b()
+        bid = budgets.create(b, body.get("name"), body.get("start", ""), body.get("end", ""))
+        if body.get("from_start"):
+            try:
+                budgets.from_actuals(b, bid, body["from_start"], body.get("uplift"))
+            except Exception:
+                budgets.delete(b, bid)
+                raise
+        return {"id": bid}
+
+    def budget_lines(self, q, body, raw):
+        budgets.set_lines(self._b(), _int(body.get("id")), body.get("rows") or [])
+        return {"ok": True}
+
+    def budget_delete(self, q, body, raw):
+        budgets.delete(self._b(), _int(body.get("id")))
         return {"ok": True}
 
     def voucher_delete(self, q, body, raw):
@@ -799,7 +825,7 @@ class Api:
     def _report(self, q):
         return reports.run_report(self._b(), q.get("name", ""), parse_date(q.get("start", "")),
                                   parse_date(q.get("end", "")), q.get("ledger_id") or None, group=q.get("group") or None,
-                                  item_id=q.get("item_id") or None, vtype=q.get("vtype") or None, cc_id=q.get("cc_id") or None)
+                                  item_id=q.get("item_id") or None, vtype=q.get("vtype") or None, cc_id=q.get("cc_id") or None, budget_id=q.get("budget_id") or None)
 
     def report(self, q, body, raw):
         r = self._report(q)
@@ -915,6 +941,9 @@ ROUTES = {
     ("POST", "/api/invoices/preview"): (Api.invoice_preview, "read"), ("GET", "/api/invoice.pdf"): (Api.invoice_pdf, "read"),
     ("GET", "/api/invoice.html"): (Api.invoice_html, "read"),
     ("GET", "/api/year/preview"): (Api.year_preview, "admin"), ("POST", "/api/year/close"): (Api.year_close, "admin"),
+    ("GET", "/api/budgets"): (Api.budget_list, "read"), ("GET", "/api/budget"): (Api.budget_get, "read"),
+    ("POST", "/api/budgets"): (Api.budget_add, "write"), ("POST", "/api/budgets/lines"): (Api.budget_lines, "write"),
+    ("POST", "/api/budgets/delete"): (Api.budget_delete, "delete"),
     ("GET", "/api/costcentres"): (Api.cc_list, "read"), ("POST", "/api/costcentres"): (Api.cc_add, "write"),
     ("POST", "/api/costcentres/update"): (Api.cc_update, "write"), ("POST", "/api/costcentres/delete"): (Api.cc_delete, "delete"),
     ("GET", "/api/einvoice"): (Api.einv_list, "read"), ("GET", "/api/einvoice/check"): (Api.einv_check, "read"),
@@ -960,6 +989,7 @@ ROUTES = {
 
 # Changes that are written to the company's audit trail (who did what).
 AUDITED = {
+    "/api/budgets": "Budget created", "/api/budgets/lines": "Budget lines saved", "/api/budgets/delete": "Budget deleted",
     "/api/costcentres": "Cost centre added", "/api/costcentres/update": "Cost centre changed", "/api/costcentres/delete": "Cost centre deleted",
     "/api/einvoice/record": "E-invoice / e-way bill details recorded", "/api/einvoice/clear": "E-invoice / e-way bill details cleared",
     "/api/gstr2b/import": "GSTR-2B imported", "/api/gstr2b/link": "GSTR-2B document matched by hand",

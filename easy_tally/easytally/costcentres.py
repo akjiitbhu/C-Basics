@@ -88,6 +88,8 @@ def delete(b: Books, cc_id):
     n = b.conn.execute("SELECT COUNT(DISTINCT voucher_id) FROM cost_allocs WHERE cc_id=?", (cc_id,)).fetchone()[0]
     if n:
         raise ValueError(f"This cost centre is used in {n} voucher(s) and cannot be deleted.")
+    if b.conn.execute("SELECT 1 FROM budget_lines WHERE cc_id=?", (cc_id,)).fetchone():
+        raise ValueError("This cost centre is used in a budget and cannot be deleted.")
     b.conn.execute("DELETE FROM cost_centres WHERE id=?", (cc_id,))
     b.conn.commit()
 

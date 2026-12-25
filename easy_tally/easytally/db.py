@@ -164,6 +164,23 @@ CREATE TABLE IF NOT EXISTS cost_allocs (
 CREATE INDEX IF NOT EXISTS idx_cost_allocs_cc ON cost_allocs(cc_id);
 CREATE INDEX IF NOT EXISTS idx_cost_allocs_voucher ON cost_allocs(voucher_id);
 
+-- Budgets: planned income and expense per ledger (and optionally cost centre) for each month of a period.
+CREATE TABLE IF NOT EXISTS budgets (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    start TEXT NOT NULL,
+    end TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS budget_lines (
+    id INTEGER PRIMARY KEY,
+    budget_id INTEGER NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+    ledger_id INTEGER NOT NULL REFERENCES ledgers(id),
+    cc_id INTEGER NOT NULL DEFAULT 0,          -- 0 = the whole company
+    month TEXT NOT NULL,                       -- YYYY-MM
+    amount INTEGER NOT NULL,                   -- paise, positive: the planned expense or income
+    UNIQUE (budget_id, ledger_id, cc_id, month)
+);
+
 CREATE TABLE IF NOT EXISTS gstr2b_docs (
     id INTEGER PRIMARY KEY,
     import_id INTEGER NOT NULL REFERENCES gstr2b_imports(id) ON DELETE CASCADE,
@@ -415,7 +432,7 @@ def connect(path) -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 def migrate(conn: sqlite3.Connection):

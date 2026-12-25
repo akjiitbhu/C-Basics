@@ -4,7 +4,7 @@ import unittest
 
 os.environ["EASYTALLY_HOME"] = tempfile.mkdtemp()
 
-from easytally import costcentres, reports
+from easytally import budgets, costcentres, reports
 from easytally.accounting import Books
 
 START, END = "2026-04-01", "2026-06-30"
@@ -231,7 +231,8 @@ class DrillDownLinks(unittest.TestCase):
         self.assertTrue(set(reports.DESKTOP_REPORTS) <= set(names))
         need = {c["name"]: c["params"] for c in reports.report_catalog()}
         kw = {"ledger_id": self.b.ledger_id("Acme"), "group": "Current Assets", "vtype": "Payment",
-              "item_id": self.b.stock_items()[0]["id"], "cc_id": costcentres.add(self.b, "Pune site")}
+              "item_id": self.b.stock_items()[0]["id"], "cc_id": costcentres.add(self.b, "Pune site"),
+              "budget_id": budgets.create(self.b, "FY plan", "2026-04-01", "2027-03-31")}
         for name in names:
             if name == "Bank Reconciliation":
                 rep = reports.run_report(self.b, name, START, END, **{**kw, "ledger_id": self.b.ledger_id("HDFC")})

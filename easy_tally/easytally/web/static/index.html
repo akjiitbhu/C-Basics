@@ -78,7 +78,7 @@ const fyStart=()=>{const d=new Date();const y=d.getMonth()>=3?d.getFullYear():d.
 let META={}, TAB="masters", ME=null;
 const ROLE={admin:["read","write","delete","admin"],accountant:["read","write","delete"],viewer:["read"]};
 const can=p=>!!ME&&ROLE[ME.role].includes(p);
-const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["orders","Orders"],["gstr2b","GSTR-2B"],["einv","E-Invoice / E-Way"],["inventory","Inventory"],["reports","Reports & GST"],["admin","Admin"]];
+const TABS=[["masters","Masters"],["vouchers","Vouchers"],["invoices","Invoices (GST)"],["bank","Bank Statements"],["recon","Bank Reconciliation"],["orders","Orders"],["gstr2b","GSTR-2B"],["einv","E-Invoice / E-Way"],["budgets","Budgets"],["inventory","Inventory"],["reports","Reports & GST"],["admin","Admin"]];
 
 async function api(path,body,raw){
   const o={headers:{"X-EasyTally":"1"}};
@@ -141,13 +141,13 @@ async function picker(){
    <div class="row"><input type="file" id="rf" accept=".zip,.db" style="width:auto"><button class="b" onclick="restoreFile('rf')">Restore</button></div>`:""}</div>`;
 }
 // Anything half-finished belongs to one company: never carry it into another one.
-function resetState(){G2={period:"",filter:"problems"};OL=[];OEDIT=null;OPEN_ORD=null;ODRAFT=null;ORDF={kind:"",pending:true};VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:"",cc:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
+function resetState(){BD={sel:null,rows:[],months:[],name:""};G2={period:"",filter:"problems"};OL=[];OEDIT=null;OPEN_ORD=null;ODRAFT=null;ORDF={kind:"",pending:true};VL=[];IL=[];VEDIT=null;IEDIT=null;LEDIT=null;BANK="";RV=null;RQ={...RQ,ledger:"",group:"",item:"",vtype:"",cc:"",budget:""};RL=[];RHIST=[];RC={ledger:"",end:today(),show:"all"}}
 const openCo=guard(async s=>{await api("/api/company/open",{slug:s});resetState();await start()});
 const newCo=guard(async()=>{await api("/api/company/create",{name:$("#cn").value,state:$("#cs").value,gstin:$("#cg").value});resetState();await start();toast("Company created. Rate-wise GST ledgers (Output / Input CGST 9%, IGST 18%...) are ready under Duties & Taxes.")});
 const switchCompany=guard(async()=>{await api("/api/company/close",{});resetState();await start()});
 const quit=async()=>{if(!confirm("Quit EasyTally? Your data is saved."))return;try{await api("/api/shutdown",{})}catch{}document.body.innerHTML='<p style="padding:40px">EasyTally has stopped. You can close this tab. Start it again from the Start menu.</p>'};
 function go(t){TAB=t;start()}
-const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,orders,gstr2b,einv,inventory,reports,admin}[TAB])()});
+const show=guard(async()=>{await({masters,vouchers,invoices,bank,recon,orders,gstr2b,einv,budgets,inventory,reports,admin}[TAB])()});
 
 const KIND_LABEL={"Sales":"Tax Invoice (GST Sale)","Purchase":"Purchase","Credit Note":"Credit Note","Debit Note":"Debit Note"};
 // GST % choices: the current slabs, plus the item's own older rate if it still carries one (shown as "(old)").
@@ -312,6 +312,60 @@ const vSave=guard(async()=>{
   VEDIT=null;VL=[];VSPLIT=false;vouchers();
 });
 const vDel=guard(async id=>{if(confirm("Delete this voucher?")){await api("/api/vouchers/delete",{ids:[id]});if(VEDIT===id){VEDIT=null;VL=[]}vouchers()}});
+
+/* ---------- budgets ---------- */
+let BD={sel:null,rows:[],months:[],name:""};
+const monthLabel=m=>["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][Number(m.slice(5))-1]+" "+m.slice(2,4);
+const addMonths=(ym,n)=>{let y=Number(ym.slice(0,4)),m=Number(ym.slice(5,7))-1+n;y+=Math.floor(m/12);m=((m%12)+12)%12;return y+"-"+String(m+1).padStart(2,"0")};
+const budgets=guard(async()=>{
+  const [B,L]=await Promise.all([api("/api/budgets"),api("/api/ledgers"),loadCC()]).then(([a,b])=>[a,b]);
+  LEDG=L;const W=can("write");
+  const fy=(()=>{const t=new Date(),y=t.getMonth()>=3?t.getFullYear():t.getFullYear()-1;return y+"-04"})();
+  $("#main").innerHTML=`<div class="card"><h3>Budgets</h3>
+   <p class="muted" style="margin-top:0">Plan income and expense month by month, then compare with what really happened (<i>Budget vs Actual</i>). A line can be for the whole company or for one cost centre. The comparison reads the books, so it is always up to date.</p>
+   ${W?`<div class="grid"><div><label>Name</label><input id="bdn" placeholder="e.g. FY 2026-27"></div><div><label>Starts in</label><input type="month" id="bds" value="${fy}"></div>
+   <div><label>Months</label><input id="bdm" value="12" inputmode="numeric"></div>
+   <div><label>Start from the previous period's actuals, plus</label><div style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="bda" style="width:auto"><input id="bdu" value="10" style="width:70px" inputmode="decimal"> %</div></div>
+   <div class="row" style="margin:0;align-self:end"><button class="b p" onclick="bdCreate()">Create budget</button></div></div><br>`:""}
+   ${B.length?table(["Budget","Period","Lines",""],B.map(x=>`<tr><td>${esc(x.name)}</td><td>${monthLabel(x.start.slice(0,7))} to ${monthLabel(x.end.slice(0,7))} (${x.months} months)</td><td class="n">${x.lines}</td><td><button class="b" onclick="bdOpen(${x.id})">${W?"Edit":"Open"}</button> <button class="b" onclick="bdReport(${x.id})">Budget vs Actual</button> ${delBtn("bdDel",x.id)}</td></tr>`),[2]):`<p class="muted">No budgets yet.</p>`}</div>
+  <div id="bde"></div>`;
+  if(BD.sel&&B.some(x=>x.id===BD.sel))bdEditor();else BD.sel=null;
+});
+const bdCreate=guard(async()=>{
+  const start=$("#bds").value+"-01",n=Math.max(1,Number($("#bdm").value)||12),end=addMonths($("#bds").value,n-1)+"-01";
+  const body={name:$("#bdn").value,start,end};
+  if($("#bda").checked){body.from_start=addMonths($("#bds").value,-n)+"-01";body.uplift=$("#bdu").value}
+  const r=await api("/api/budgets",body);toast("Budget created");BD.sel=r.id;BD.loaded=false;await bdOpen(r.id);
+});
+const bdOpen=guard(async id=>{
+  const g=await api("/api/budget?id="+id);BD={sel:id,months:g.months,name:g.name,rows:g.rows.map(r=>({ledger_id:String(r.ledger_id),cc_id:r.cc_id?String(r.cc_id):"",amounts:Object.fromEntries(Object.entries(r.amounts).map(([m,v])=>[m,String(v)]))}))};
+  await budgets();
+});
+const bdDel=guard(async id=>{await api("/api/budgets/delete",{id});if(BD.sel===id)BD.sel=null;budgets()});
+const bdReport=id=>{RQ={...RQ,name:"Budget vs Actual",budget:String(id),end:today()};TAB="reports";start()};
+const bdSum=r=>Object.values(r.amounts).reduce((a,v)=>a+paise(v||"0"),0);
+function bdEditor(){
+  const W=can("write"),PLs=LEDG.filter(l=>l.nature==="Income"||l.nature==="Expense");
+  const row=(r,i)=>`<tr><td><select ${W?"":"disabled"} style="min-width:170px" onchange="BD.rows[${i}].ledger_id=this.value">${opts(PLs,"id","name",r.ledger_id,"Select ledger…")}</select></td>
+   <td>${CCS.length?`<select ${W?"":"disabled"} style="min-width:130px" onchange="BD.rows[${i}].cc_id=this.value"><option value="">(whole company)</option>${ccOpts(r.cc_id,"").replace('<option value=""></option>',"")}</select>`:""}</td>
+   ${BD.months.map(m=>`<td><input ${W?"":"disabled"} style="width:78px;text-align:right" inputmode="decimal" value="${esc(r.amounts[m]||"")}" onchange="bdCell(${i},'${m}',this.value)"></td>`).join("")}
+   <td><input ${W?"":"disabled"} id="bdt${i}" style="width:96px;text-align:right;font-weight:700" inputmode="decimal" value="${bdSum(r)?(bdSum(r)/100).toFixed(2):""}" title="Type a total to spread it equally over all months" onchange="bdSpread(${i},this.value)"></td>
+   <td>${W?`<button class="b d" onclick="BD.rows.splice(${i},1);bdEditor()">Remove</button>`:""}</td></tr>`;
+  $("#bde").innerHTML=`<div class="card"><h3>${esc(BD.name)}</h3>
+   <p class="muted" style="margin-top:0">Type each month's amount, or type the <b>Total</b> to spread it equally over the months. Save when you are done.</p>
+   <div class="tw"><table><thead><tr><th>Ledger</th><th>${CCS.length?"Cost centre":""}</th>${BD.months.map(m=>`<th class="n">${monthLabel(m)}</th>`).join("")}<th class="n">Total</th><th></th></tr></thead>
+   <tbody>${BD.rows.map(row).join("")||`<tr><td colspan="${BD.months.length+4}" class="muted">No lines yet.</td></tr>`}</tbody></table></div>
+   ${W?`<div class="row"><button class="b" onclick="BD.rows.push({ledger_id:'',cc_id:'',amounts:{}});bdEditor()">Add line</button><button class="b p" onclick="bdSave()">Save budget</button><button class="b" onclick="bdReport(${BD.sel})">Budget vs Actual</button></div>`:""}</div>`;
+}
+const bdCell=(i,m,v)=>{BD.rows[i].amounts[m]=v;const t=$("#bdt"+i);if(t){const s=bdSum(BD.rows[i]);t.value=s?(s/100).toFixed(2):""}};
+const bdSpread=(i,v)=>{
+  const total=paise(v||"0"),n=BD.months.length,each=Math.floor(total/n);let left=total-each*n;
+  BD.rows[i].amounts=Object.fromEntries(BD.months.map((m,k)=>{const x=each+(k===n-1?left:0);return [m,x?(x/100).toFixed(2):""]}));setTimeout(bdEditor,0);      // after the input has finished losing focus
+};
+const bdSave=guard(async()=>{
+  await api("/api/budgets/lines",{id:BD.sel,rows:BD.rows.map(r=>({ledger_id:r.ledger_id,cc_id:r.cc_id,amounts:r.amounts}))});
+  toast("Budget saved");await bdOpen(BD.sel);
+});
 
 /* ---------- cost centres ---------- */
 let CCS=[], CCEDIT=null, VSPLIT=false;
@@ -655,11 +709,11 @@ const rvPost=guard(async()=>{
 });
 
 /* ---------- reports & GST returns ---------- */
-let RQ={name:"Day Book",start:fyStart(),end:today(),ledger:"",group:"",item:"",vtype:"",cc:""}, RL=[], RITEMS=[], RHIST=[];
+let RQ={name:"Day Book",start:fyStart(),end:today(),ledger:"",group:"",item:"",vtype:"",cc:"",budget:""}, RL=[], RITEMS=[], RHIST=[];
 const NUMCOL=/^(Debit|Credit|Amount|Balance|Taxable|CGST|SGST|IGST|Value|Avg Cost|Closing Qty|Inward|Outward|Outstanding|Pending|Advance|0-30|31-60|61-90|Over 90|Limit|Age \(days\)|Opening|Closing|Receipts|Payments|Receipts \(Dr\)|Payments \(Cr\)|Sold qty|Sales value|Purchased qty|Purchase value|Qty|Total|Rate)$/;
 const catSel=sel=>[...new Set(META.report_catalog.map(c=>c.category))].map(c=>`<optgroup label="${esc(c)}">${META.report_catalog.filter(x=>x.category===c).map(x=>`<option${x.name===sel?" selected":""}>${esc(x.name)}</option>`).join("")}</optgroup>`).join("");
 async function reports(){
-  [RL,RITEMS]=await Promise.all([api("/api/ledgers"),api("/api/items"),loadCC()]);
+  let BUDS;[RL,RITEMS,BUDS]=await Promise.all([api("/api/ledgers"),api("/api/items"),api("/api/budgets"),loadCC()]).then(a=>a);
   const lastMonth=(()=>{const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-1);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")})();
   $("#main").innerHTML=`<div class="card"><div class="grid"><div><label>Report</label><select id="rn" onchange="rParams()">${catSel(RQ.name)}</select></div>
    <div id="rfrom"><label>From</label><input type="date" id="rs" value="${RQ.start}"></div><div><label id="rtolab">To</label><input type="date" id="re" value="${RQ.end}"></div>
@@ -667,6 +721,7 @@ async function reports(){
    <div id="prg"><label>Group</label><select id="rg"><option value="">(all primary groups)</option>${sopts([...META.groups].sort(),RQ.group)}</select></div>
    <div id="pri"><label>Item</label><select id="ri">${opts(RITEMS,"id","name",RQ.item,"—")}</select></div>
    <div id="prc"><label>Cost centre</label><select id="rcc">${ccOpts(RQ.cc,"—")}</select></div>
+   <div id="prb"><label>Budget</label><select id="rbd">${opts(BUDS,"id","name",RQ.budget,"—")}</select></div>
    <div id="prv"><label>Voucher type</label><select id="rv">${opts([...META.vtypes,...META.invoice_kinds].map(x=>({x})),"x","x",RQ.vtype,"—")}</select></div>
    <div class="row" style="margin:0">${RHIST.length?`<button class="b" onclick="rBack()">◀ Back</button>`:""}<button class="b p" onclick="runReport()">Run</button><a class="b" id="csv" href="#">Export CSV</a></div></div>
    <p class="muted" style="margin:8px 0 0">Click a <a href="#" class="dl" onclick="return false">highlighted</a> name or number to open its ledger, group, item or voucher. <b>Back</b> returns to the previous report.</p></div><div id="rout"></div>
@@ -680,14 +735,14 @@ async function reports(){
 // Show only the controls the chosen report needs; "as on" reports have no From date.
 function rParams(){
   const c=META.report_catalog.find(x=>x.name===$("#rn").value)||{params:[],asof:false};
-  [["prl","ledger"],["prg","group"],["pri","item"],["prv","vtype"],["prc","cc"]].forEach(([id,p])=>$("#"+id).style.display=c.params.includes(p)?"":"none");
+  [["prl","ledger"],["prg","group"],["pri","item"],["prv","vtype"],["prc","cc"],["prb","budget"]].forEach(([id,p])=>$("#"+id).style.display=c.params.includes(p)?"":"none");
   $("#rfrom").style.display=c.asof?"none":"";$("#rtolab").textContent=c.asof?"As on":"To";
 }
 const needText=(name)=>{const p=(META.report_catalog.find(c=>c.name===name)||{params:[]}).params;
-  return p.includes("ledger")&&!RQ.ledger?"a customer, supplier or other ledger":p.includes("item")&&!RQ.item?"an item":p.includes("vtype")&&!RQ.vtype?"a voucher type":p.includes("cc")&&!RQ.cc?"a cost centre":null};
+  return p.includes("ledger")&&!RQ.ledger?"a customer, supplier or other ledger":p.includes("item")&&!RQ.item?"an item":p.includes("vtype")&&!RQ.vtype?"a voucher type":p.includes("cc")&&!RQ.cc?"a cost centre":p.includes("budget")&&!RQ.budget?"a budget":null};
 const runReport=guard(async(quiet)=>{
-  RQ={name:$("#rn").value,start:$("#rs").value,end:$("#re").value,ledger:$("#rl").value,group:$("#rg").value,item:$("#ri").value,vtype:$("#rv").value,cc:$("#rcc").value};
-  const qs=new URLSearchParams({name:RQ.name,start:RQ.start,end:RQ.end,ledger_id:RQ.ledger,group:RQ.group,item_id:RQ.item,vtype:RQ.vtype,cc_id:RQ.cc}).toString();
+  RQ={name:$("#rn").value,start:$("#rs").value,end:$("#re").value,ledger:$("#rl").value,group:$("#rg").value,item:$("#ri").value,vtype:$("#rv").value,cc:$("#rcc").value,budget:$("#rbd").value};
+  const qs=new URLSearchParams({name:RQ.name,start:RQ.start,end:RQ.end,ledger_id:RQ.ledger,group:RQ.group,item_id:RQ.item,vtype:RQ.vtype,cc_id:RQ.cc,budget_id:RQ.budget}).toString();
   $("#csv").href="/api/report.csv?"+qs;
   const missing=needText(RQ.name);
   if(quiet===true&&missing){$("#rout").innerHTML=`<div class="card muted">Choose ${missing} above, then press Run.</div>`;return}
